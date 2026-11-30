@@ -261,7 +261,7 @@ Read [./TODO](TODO) for a list of known bugs and features intended to be added.
 ## Author
 
 Original by Lucas de Sena <lucas at seninha dot org> © 2021-2024.
-Resolution Independence, Reworked Interface, SVG Icons, Spring Loaded Folders <haschka at gmail dot com> © 2026
+Resolution Independence, Reworked Interface, SVG Icons, Spring Loaded Folders by Thomas Haschka <haschka at gmail dot com> © 2026
 
 Code and manual distributed under the MIT/X license.
 Icons are distributed under CC0/Public Domain.
