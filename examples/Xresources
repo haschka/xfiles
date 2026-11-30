@@ -1,0 +1,85 @@
+! This file is a resource database: merge it into the database of the display
+! with "xrdb -merge", or copy it to ~/.config/xfiles/Xresources to have it read
+! by xfiles alone, from one run of xfiles to the next, without any other program
+! finding it set.
+!
+! Density of the screen, in dots per inch.
+!
+! Everything is sized from it: an icon is 48 * dpi / 96 pixels wide, and the
+! font, the width of a column, the scroller and the lines are fractions of an
+! icon, so the interface keeps the same proportions on every screen.
+!
+! Without this resource xfiles reads Xft.dpi instead, which is the conventional
+! place where the density is configured; and without that either it believes
+! the physical size that the X server reports for the screen.
+XFiles.dpi:                     220
+
+! The size of an icon, in pixels, overrides the density and with it the size of
+! everything else.
+!XFiles.iconSize:               146
+
+! Font
+!
+! The xft: prefix says that what follows is a fontconfig pattern and not the
+! name of an X11 core font.  Without a prefix an X11 core font is looked for
+! first, and a machine that still carries the old bitmap aliases answers with
+! a Courier of its own, however the rest of its desktop is configured.  A
+! comma-separated list is one fontset: the faces after the first are asked for
+! the writing that the faces before them have no glyphs for.
+XFiles.faceName:                xft:DejaVu Sans,Noto Sans CJK JP
+XFiles.faceSize:                8
+
+! The size, in points, of the font the names under the icons are written in: a
+! caption is not written as big as a headline.
+XFiles.labelSize:               6
+
+! One window for every directory: opening a folder shows it in a window of its
+! own, so that the directories you work with stay where you put them.  Going up
+! to the parent directory, typing a path and the back and forward buttons still
+! move this window.  Set to false to always reuse this window instead.
+!XFiles.spatialBrowse:          true
+
+! Spring-loaded folders: files dragged and held over a folder open it in a window
+! under the pointer, which closes again when the drag leaves it or ends
+! elsewhere.  The time to hold, in milliseconds (0 to never spring a folder open),
+! and whether the window the files are dropped into stays open.
+!XFiles.springDelay:            750
+!XFiles.springKeepOpen:         true
+
+! Fluorescent colors on black, which is what xfiles draws with by default: the
+! writing is the light of the screen, and every family of icons glows with a
+! color of its own.
+XFiles.background:              #000000
+XFiles.foreground:              #FFFFFF
+XFiles.activeBackground:        #66CCFF
+XFiles.activeForeground:        #FFFFFF
+XFiles.accentColor:             #FFFF66
+XFiles.iconColor:               #66FFFF
+XFiles.dirColor:                #66CCFF
+XFiles.execColor:               #66FF66
+XFiles.mediaColor:              #CC66FF
+XFiles.alertColor:              #FF6666
+XFiles.scienceColor:            #FFAA33
+
+! A color of its own for a single icon, by the name the icon has (see the ICONS
+! section of xfiles(1)); an icon that is not named here keeps the color of the
+! family it belongs to, which is one of the six above.
+!XFiles.iconColors:             archive=#FFAA00,key=#FF66AA,music_dir=#66FFFF
+
+! Plan 9 Acme colors
+!XFiles.background:             #FFFFAA
+!XFiles.foreground:             #000000
+!XFiles.activeBackground:       #AAFFFF
+!XFiles.activeForeground:       #000000
+
+! Background transparency (requires X11 compositor)
+XFiles.opacity:                 0.5
+
+! Icons for XDG user directories
+XFiles.fileIcons:                       \n\
+	~/Documents/=documents_dir      \n\
+	~/Download/=downloads_dir       \n\
+	~/Memes/=meme_dir               \n\
+	~/Music/=music_dir              \n\
+	~/Pictures/=images_dir          \n\
+	~/Videos/=videos_dir

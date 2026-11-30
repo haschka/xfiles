@@ -1,0 +1,1136 @@
+.Dd November 7, 2026
+.Dt XFILES 1
+.Os
+.Sh NAME
+.Nm xfiles
+.Nd X11 file manager
+.Sh SYNOPSIS
+.Nm xfiles
+.Op Fl a
+.Op Fl N Ar name
+.Op Fl X Ar resources
+.Op Fl S Ar window Fl Z Ar x,y,w,h
+.Op Ar directory
+.Sh DESCRIPTION
+.Nm xfiles
+is a file manager for X11.
+.Pp
+The options
+.Fl S
+and
+.Fl Z
+are given by
+.Nm
+to the windows it springs open (see
+.Sx Spring-loaded folders ) :
+.Fl S
+names the window that sprung the new one open, and
+.Fl Z
+the rectangle of the folder, on the screen, that it comes out of;
+.Fl Z
+alone is given to a window opened by hand, which zooms out of its folder too.
+They are not meant to be typed.
+.Nm xfiles
+uses other programs to perform several tasks,
+such as to open a file or to run arbitrary commands.
+These programs are looked for in the directories of the
+.Ev PATH
+environment variable, the way a shell looks for them;
+when one of them is not there,
+.Nm xfiles
+names it and carries on without it.
+.Pp
+.Nm xfiles
+is a spatial file manager:
+a directory keeps the window it was given, and opening one of the directories
+it shows makes
+.Nm xfiles
+open another window for it, so that the directories one works with stay where
+they were put and can be looked at and written into at the same time.
+Going up to the parent directory with BackSpace or the menu, typing a path, and the previous and next
+buttons still move the window they were used in, because they leave a
+directory rather than add one.
+Where the windows end up is left to the window manager;
+the
+.Ic spatialBrowse
+resource, under
+.Sx RESOURCES ,
+restores a single window that is moved from one directory to the next.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl a
+Include directory entries whose name begin with a dot.
+.It Fl N Ar name
+Specify the
+.Ic res_name
+member of the
+.Xr XClassHint 3
+property.
+.Ar name
+is used to retrieve resources.
+If not specified, defaults to
+the value of the
+.Ev RESOURCES_NAME
+environment variable, or (if that variable is not set) to the name of the command
+.Nm xfiles
+was invoked as (that is, the
+.Xr basename 3
+of its
+.Ic "argv[0]" ) .
+.It Fl X Ar resources
+Specify additional resources to be added on top of the resources from X's resource database.
+If not specified, defaults to the value of the
+.Ev RESOURCES_DATA
+environment variable, or (if that variable is not set) to the empty string.
+.El
+.Pp
+If no
+.Ar directory
+is given as argument,
+.Nm xfiles
+opens at the current directory.
+Otherwise, it opens at the given directory.
+.Pp
+.Nm xfiles
+performs its own file operations, and asks nothing of any other program to
+show a menu, to ask for a name, or to ask for a path.
+What it does on a right click, on a drop, and on a key pressed with Control is
+described under
+.Sx USAGE
+below; the menus and the lines of text it opens are drawn with the face and the
+colours of the window they belong to, so they change when the resources under
+.Sx RESOURCES
+are changed, and they cannot be missing nor misconfigured.
+.Pp
+Three programs are still looked for in the directories of
+.Ev PATH ,
+the way a shell looks for them, and are used only when they are asked for:
+.Ev OPENER
+to open a file that is not a directory,
+.Ev TERMINAL
+to open a shell where the window is looking, and
+.Ev VISUAL
+or
+.Ev EDITOR
+to write the selected files.
+Which program opens which kind of file is not
+.Nm xfiles
+asking, but the opener it was given (see
+.Ss Mouse button 1
+below); what an editor is, on the other hand, is not for a file manager to
+guess, so no editor is believed to be there under some name, and writing a
+file is offered only to whoever named one.
+A file whose name is written into the address bar is opened rather than gone
+to, which is how a program is run from here.
+.Pp
+.Nm xfiles
+draws its own thumbnails, which are ppm image files called
+.Qq thumbnails .
+They are drawn in a thread of their own, at the size icons are currently drawn
+at, so that a thumbnail is never scaled up nor wasted; because thumbnails of
+different sizes cannot be shared, the size is part of the name of the cache
+file they are stored in (see
+.Sx ENVIRONMENT ) .
+A thumbnail is kept until the file it was drawn from changes.
+The menu of the directory offers to draw the thumbnails of the whole directory
+again, whatever was kept of them, and to delete them and to stop drawing them,
+which is how the space a cache takes is given back; asking for the thumbnails of
+any directory starts drawing them again.
+.Pp
+.Nm xfiles
+draws no thumbnail of a file whose name does not end in one of the suffixes it
+knows, and knows the following of them:
+.Bl -bullet -offset indent -compact
+.It
+Pictures: bmp ,
+gif ,
+jpe ,
+jpeg ,
+jfif ,
+jpg ,
+pam ,
+pbm ,
+pgm ,
+png ,
+pnm ,
+ppm ,
+psd ,
+tga ,
+tif ,
+tiff ,
+webp ,
+xbm ,
+xpm
+.It
+Drawings: svg ,
+svgz
+.It
+Photographs as a phone keeps them: avif ,
+heic ,
+heics ,
+heif ,
+heifs
+.It
+Documents, their first page: pdf
+.It
+Films, a frame from partway into them and not the first: 3gp ,
+asf ,
+avi ,
+divx ,
+flv ,
+m2ts ,
+m4v ,
+mkv ,
+mov ,
+mp4 ,
+mpe ,
+mpeg ,
+mpg ,
+mts ,
+ogv ,
+webm ,
+wmv
+.El
+.Pp
+A file of none of these kinds, and a file of one of them that cannot be read,
+is given an icon and no more, without a word about it.
+.Sh USAGE
+.Nm xfiles
+is controlled mainly with the mouse,
+but some actions can also be performed with the keyboard.
+.Pp
+.Nm xfiles
+has four modes of operation.
+In each mode, some mouse or keyboard actions are allowed while others are not.
+The modes of operation are as follows.
+.Bl -tag -width Ds
+.It Normal Mode
+This is the mode which
+.Nm xfiles
+starts in.
+All actions, except rectangular selection and scroller manipulation,
+can be performed while in this mode.
+All other modes are accessible from the normal mode.
+.It Selection Mode
+This mode is entered after dragging the pointer on an empty space with the first button in normal mode.
+In this mode, a rectangle can be drawn, in which any file inside it can be selected.
+No action other than the rectangular selection can be performed while in this mode.
+To exit this mode, release the first mouse button.
+.It Scroll Mode
+This mode is entered after opening the scroller with the second button in normal mode.
+In this mode, the file list can be scrolled up and down by moving the mouse.
+No action other than scrolling can be performed while in this mode.
+To exit this mode, press the second mouse button
+(or release it, if the pointer had not been released nor moved outside the scroller).
+.It Dragging Mode
+This mode is entered after dragging the pointer on a file with the first button in normal mode.
+In this mode, the file icon follows the mouse cursor, indicating that the file can be dropped on another window.
+.El
+.Ss Mouse button 1
+The first mouse button (usually the left one) is used for selection and opening.
+Selecting one or more files copies their paths into the PRIMARY X selection.
+Opening a single file invokes the command specified by the
+.Ev OPENER
+environment variable with the path to the open file as argument.
+The
+.Ev OPENER
+program is invoked in the directory currently open at
+.Nm .
+Which program that is for a given file is decided by the opener and not by
+.Nm xfiles :
+the default opener,
+.Xr xdg-open 1 ,
+asks the desktop for the kind of the file and runs whatever the desktop says
+opens that kind, falling back to the browser when it has been told nothing.
+A file that is empty is a file whose kind nothing in its contents says, which
+is why an empty file opens in the browser and not in an editor.
+What it opens and how it opens it are therefore configured where the desktop
+configures them, and the file menu answers a wrong choice once, for one file
+and for no time, with
+.Ql open with... ,
+and every time after that, with
+.Ql edit
+or with
+.Ev OPENER
+pointing somewhere else.
+Opening a directory shows it in a window of its own, unless the
+.Ic spatialBrowse
+resource says otherwise.
+.Bl -bullet -width 2
+.It
+A single click with no modifier on a file's icon selects it (deselecting any other file).
+.It
+A double click with no modifier selects and opens it (deselecting any other file).
+.It
+A single click with a Control modifier does not deselect previously selected files,
+but adds the clicked file to the selection list instead.
+.It
+A single click with a Shift modifier adds to the selection list any file between
+the previously selected one and the clicked one.
+.It
+A dragging motion on no file with no modifier
+draws a rectangle selecting anything inside it (deselecting any other file).
+.It
+A dragging motion on no file with either the Control or Shift modifiers
+draws a rectangle adding to the selection list anything inside it.
+.It
+A dragging motion on a file initiates a drag-and-drop operation with the selected files.
+The dragged files can be then dropped on a directory on the current
+.Nm xfiles
+window, or on another window supporting the XDND protocol.
+The dragging motion can be modified by
+Control (forcing a copy operation);
+Shift (forcing a move operation); or
+Control + Shift (forcing a symbolic linking operation);
+.El
+.Ss Spring-loaded folders
+Files that are dragged over a folder and held there spring that folder open:
+brackets close in on its icon and a line is traced around it while the time
+runs, the folder blinks, and a window for it zooms out of the icon right under
+the pointer.
+The drag goes on into that window, where a folder held over springs open in
+its turn, and so on down to wherever the files are to go; the
+.Ql ..
+of a window springs open its parent directory, so that a drag climbs up the
+tree as well; it can come from any
+.Nm
+window or from another program that drags with the XDND protocol.
+.Pp
+A window that was sprung open is framed in light, and closes by itself,
+zooming back into its folder, when the pointer leaves it (and no window it
+sprung open in its turn is still open) or when the drag ends anywhere else.
+The window the files are dropped into stays open, unless the
+.Ic springKeepOpen
+resource says otherwise.
+A window that opens with a folder under a pointer that holds still does not
+spring that folder open until the pointer moves.
+How long a drag is to be held over a folder is the
+.Ic springDelay
+resource.
+No compositor is needed; with one running, the trail of the zoom fades.
+.Pp
+A folder opened by hand, with a double click, Return, or
+.Ql open in new window ,
+plays the end of the same animation: its charge is drawn complete, it blinks,
+and its window zooms out of its icon and is opened over it.
+This is so for
+.Ql ..
+as well, which opens the parent directory in a window of its own;
+BackSpace and
+.Ql go up
+from the menu still move the window up instead.
+.Ss Progress of long operations
+Copying, moving, duplicating and deleting tell how far they have gone once they
+take longer than a moment.
+A panel over the middle of the window, in the colours of the window, shows what
+is being done and where to, a bar that fills as the work is done, how much of
+how much has been carried and how many of how many items, how fast, how long it
+still takes, and the file at hand.
+What is to be carried is counted first, while a light sweeps the bar; a move
+within one filesystem is a rename, takes no time and is not counted.
+.Pp
+Escape, or a click on
+.Ql cancel ,
+stops the operation.
+The item that was being copied when it was stopped is taken away again, so that
+nothing half-copied is left behind; the items that were done before it stay, and
+a move that was stopped leaves its source where it was.
+Each window does its own operations, so the other windows can be used
+meanwhile.
+.Ss Mouse button 2, 4, and 5
+The second, fourth and fifth buttons (the middle button click, scroll up and scroll down) are used for scrolling.
+No modifier applies to those buttons.
+The second button pops up the scroller.
+The scroller is a small widget that replaces the scrollbar in
+.Nm ;
+it can be used either as a scrollbar or as Firefox's autoScroll.
+.Bl -bullet -width 2
+.It
+A press on the second button pops up the scroller.
+Moving the pointer up or down scrolls the list of files up or down.
+If the button is release while the pointer is outside the scroller, the scroller is closed.
+.It
+After pressing the second button (as in the previous bullet item),
+if it is released while the pointer is inside the scroller, the scroller is not closed.
+The scroller handle (a small bar inside the scroller) can be dragged up and down,
+scrolling the list of files up or down.
+Pressing any button closes the scroller.
+.It
+Holding the fourth button scrolls the list of files up.
+.It
+Holding the fifth button scrolls the list of files down.
+.El
+.Ss Mouse button 3
+The third button (usually the right one) pops up the menu of operations that
+make sense for what is being looked at.
+No modifier applies to that button.
+.Bl -bullet -width 2
+.It
+Pressing the third button while there are one or more files selected pops up
+the menu of the operations on files, which offers to open them, to open them
+in the editor (which is only offered when an editor was named), to open them
+in a program written by hand, to make a new folder or a new file beside them,
+to rename, duplicate, or link them, to copy or cut them to the clipboard, to
+delete them, and to tell what they are.
+.It
+Pressing the third button on a file's icon while no file is selected selects
+that file and pops up the same menu for it.
+.It
+Pressing the third button on nothing while no file is selected pops up the menu
+of the directory the window is looking at, which offers a new folder and a new
+file, the clipboard, a path up or a path home, a terminal, another window, the
+hidden files, a refresh, the thumbnails of the directory, and what the directory
+is.
+.El
+.Pp
+An entry that makes no sense for what is selected is drawn greyed out rather
+than left out, so that a menu always says what it was offering.
+A menu is moved through with the arrow keys or with the wheel, or by the first
+letter of an entry, and is answered by Return or by a click on it.
+Escape, or a click outside of it, gives up without doing anything.
+.Ss What a file is
+The
+.Ql properties
+entry of either menu tells what is being looked at in a box that is read and
+then closed.
+One file is told about whole: what kind of file it is, how big it is or, for a
+folder, how many files it holds, the directory it lives in, who may read,
+write, or run it, whose it is, when it was last written, and where a link
+leads.
+A handful of selected files are told about together, for what is common between
+them is only how many they are and how big between them; asking over nothing
+selected tells what the directory the window is looking at is.
+Nothing in the box is chosen and nothing in it is changed: Escape, or a click
+outside of it, puts it away.
+.Ss Naming prompt
+Where an operation wants a name, a field slides down across the top of the
+window, in the colours and the face of the window itself.
+The field is part of the window: it moves, is resized and goes away with it,
+and the rest of the desktop can be used while it is open.
+A click on the files of the window gives the field up, as Escape does.
+Return answers the field, Escape gives it up, and the tabulator completes what
+is written from the names that are already in the directory.
+What the field is edited with is these keys, all of them held with the control
+key so that a plain letter is only a letter:
+.Bl -tag -width "C-k" -offset indent
+.It Sy C-a
+Go to the beginning of the line.
+.It Sy C-b
+Move the cursor one letter back.
+.It Sy C-d
+Rub out the letter under the cursor.
+.It Sy C-e
+Go to the end of the line.
+.It Sy C-f
+Move the cursor one letter forward.
+.It Sy C-h
+Rub out the letter before the cursor, as Backspace does.
+.It Sy C-k
+Rub out from the cursor to the end of the line.
+.It Sy C-u
+Rub out from the cursor to the beginning of the line.
+.It Sy C-w
+Rub out the word before the cursor.
+.El
+.Pp
+A line of text asks for a program as well as for a name:
+.Ql open with...
+from the menu of the files asks for one, and what is written is run by the
+shell with the selected files after it, each of them quoted however it was
+named.
+A program so written opens the files this once and is not kept anywhere;
+.Ql edit
+and
+.Ev OPENER
+are where a program is named for every time.
+.Ss Mouse buttons 8 and 7
+The eighth and ninth mouse buttons (previous and next) are used for navigating
+through the browsing history.
+.Bl -bullet -width 2
+.It
+Clicking the eighth mouse button goes to the previously open directory.
+.It
+Clicking the ninth mouse button goes to the next open directory.
+.El
+.Ss Other mouse buttons
+The sixth and seventh mouse buttons (scroll left and scroll right) are not used, since
+.Nm xfiles
+does not scroll horizontally.
+.Ss Default keys.
+The following keys (and their number keyboard counterparts) can control
+.Nm xfiles
+by, for example, scrolling the window, or highlighting or selecting files.
+.Bl -tag -width Ds
+.It Escape
+Deselect everything.
+.It Ctrl-A
+Select every file of the window.
+.It Ctrl-Shift-A
+Deselect everything.
+.It Ctrl-I
+Invert the selection: select the files that were not selected, and deselect the
+ones that were.
+.It Enter/Return
+Select and open highlighted file.
+.It Menu
+Pop up the context menu of the selected files,
+as the third mouse button does.
+.It Space
+Select highlighted file.
+.It PageUp
+Scroll up.
+.It PageDown
+Scroll down.
+.It Home
+Highlight and select the first file (deselecting any other file).
+If modified by Control, does not deselect previously selected files.
+If modified by Shift, does not deselect previously selected files,
+and select any file between the first file and the previously highlighted one.
+.It End
+Highlight and select the last file (deselecting any other file).
+If modified by Control, does not deselect previously selected files.
+If modified by Shift, does not deselect previously selected files,
+and select any file between the last file and the previously highlighted one.
+.It Left, Down, Up, Right or h, j, k, l
+Highlight and select the file in the given direction (deselecting any other file).
+If modified by Control, does not deselect previously selected files.
+If modified by Shift, does not deselect previously selected files,
+and select any file between the target file and the previously highlighted one.
+.It Ctrl + . (Period)
+Hide/show hidden files and directories.
+.El
+.Ss Extra keys
+The keys handled by
+.Nm xfiles
+itself, rather than by the widget that shows the files, are the following.
+.Bl -tag -width Ds
+.It Ctrl-C
+Copy the selected files to the clipboard of
+.Nm .
+.It Ctrl-V
+Copy the files of the clipboard into the current directory, giving them a name
+of their own where a name is already taken.
+.It Ctrl-X
+Cut the selected files: put them in the clipboard so that they are moved rather
+than copied, and are gone from where they were once the paste is done.
+.It Ctrl-P
+Move the files of the clipboard into the current directory.
+.It Ctrl-E
+Write the selected files in the editor named by
+.Ev VISUAL
+or
+.Ev EDITOR ,
+which is run by the shell with the files after it.
+The editor is the one that the environment names and not one that is guessed;
+when no editor is named, nothing is run and the menu of the files says so by
+drawing
+.Ql edit
+greyed out.
+.It Ctrl-N
+Ask for a name, and make a directory of it, making the directories it needs.
+.It Ctrl-F
+Ask for a name, and make an empty file of it.
+.It Ctrl-G or Ctrl-L
+Ask for a path to go to, in a line of text written at the top of the window.
+The Tab key completes a path as a shell completes it, a leading
+.Ql ~
+stands for the home directory, and a relative path is understood from the
+directory the window is looking at.
+A name that is not a directory is opened rather than gone to.
+.It F2 or Ctrl-F2
+Ask for a new name for the selected file.
+.It Ctrl-T
+Run the program named by
+.Ev TERMINAL
+in the directory the window is looking at.
+.It F5 or Ctrl-R
+Read the current directory again, for a file that another program made or
+removed is not seen until it is asked for.
+.It BackSpace
+Go to the parent directory.
+.It Ctrl-Delete
+Delete the selected files.
+Because this cannot be undone, the files are named first and asked about, and
+the answer taken by default is the one that keeps them.
+Nothing is moved aside to a trash directory, and nothing is kept anywhere else.
+.El
+.Pp
+While a menu is open, it has the keyboard; while a line of text is open, the
+keys typed into its window go to it.
+Either way, Escape gives up, Return answers, and the keys that would have been
+typed elsewhere are delivered to it rather than to the files behind it.
+.Sh ICONS
+.Nm xfiles
+can display a custom icon for a file based on a
+.Xr glob 3
+pattern matching the file.
+For example, files matching
+.Ic "*.png"
+are drawn with the
+.Ic image
+icon.
+.Pp
+The icon of a file is found by matching its name against a list of glob
+patterns, of which the first one that matches decides.
+A name that could mean several things is therefore understood as the most
+particular of them:
+.Qq Ic "*.sum"
+is a checksum rather than a document, and
+.Qq Ic ".gitignore"
+is version control rather than configuration.
+The families of icon that a name can be matched to are these, in order of
+precedence, each with a few of its patterns.
+Patterns given yourself with the
+.Ic fileIcons
+resource are matched before all of them; see
+.Sx RESOURCES
+below.
+.Pp
+Every family is drawn in one of six colours, so that what a file is can be
+told from across the room:
+the colour of files, of directories, of executable things, of media, of
+science, and of the files one looks twice at.
+See
+.Ic iconColor , dirColor , execColor , mediaColor , scienceColor
+and
+.Ic alertColor
+under
+.Sx RESOURCES .
+One of them can also be given a colour of its own, rather than the colour of
+the family it belongs to, with
+.Ic iconColors .
+.Bl -tag -width Ds
+.It Ic up_dir
+.Qq Ic ".." ,
+the parent directory.
+.It Ic temp
+What other programs leave behind:
+.Qq Ic "*~" , "*.bak" , "*.orig" , "*.tmp" , "*.sw[npo]" , ".DS_Store" .
+.It Ic core
+.Qq Ic "*.core" .
+.It Ic key
+Secrets:
+.Qq Ic "*.key" , "*.pem" , "*.crt" , "*.pub" , "*.gpg" , "*.keystore" .
+.It Ic checksum
+Fingerprints and signatures:
+.Qq Ic "*.sha*" , "*.md5" , "*.sum" , "*.sig" .
+.It Ic lock
+Lockfiles and what is kept locked:
+.Qq Ic "*.lock" , "*.kdbx" , "*.gpg" , "*.age" .
+.It Ic dna
+Sequences of genes and proteins, their reads, alignments, variants and
+annotations, compressed or not:
+.Qq Ic "*.fasta" , "*.fa" , "*.fastq" , "*.fq.gz" , "*.sam" , "*.bam" , "*.cram" ,
+.Qq Ic "*.vcf" , "*.bcf" , "*.gff" , "*.gtf" , "*.bed" , "*.bigwig" , "*.gbk" ,
+.Qq Ic "*.fast5" , "*.pod5" , "*.sto" , "*.nwk" .
+.It Ic molecule
+Structures of molecules and crystals, and their trajectories:
+.Qq Ic "*.xyz" , "*.pdb" , "*.cif" , "*.mol2" , "*.sdf" , "*.xsf" , "*.cube" ,
+.Qq Ic "*.gro" , "*.psf" , "POSCAR" , "CONTCAR" , "*.xtc" , "*.trr" , "*.dcd" , "*.lammpstrj" .
+.It Ic atom
+Input and output of quantum chemistry and solid state codes, and
+pseudopotentials:
+.Qq Ic "*.UPF" , "*.psp8" , "*.pwi" , "*.pw.in" , "*scf.in" , "INCAR" , "OUTCAR" ,
+.Qq Ic "vasprun.xml" , "*.gjf" , "*.fchk" , "*.molden" , "*.fdf" , "*.castep" .
+.It Ic plot
+Measurements, arrays and volumes, and the scripts that plot them:
+.Qq Ic "*.dat" , "*.xvg" , "*.gp" , "*.nc" , "*.h5" , "*.fits" , "*.root" , "*.npy" ,
+.Qq Ic "*.mat" , "*.rds" , "*.vtk" , "*.mrc" , "*.nii.gz" , "*.dcm" , "*.mzml" .
+.It Ic notebook
+Notebooks:
+.Qq Ic "*.ipynb" , "*.Rmd" , "*.qmd" , "*.nb" , "*.mlx" .
+.It Ic cluster
+Work for a cluster, its workflows and what the queue writes back:
+.Qq Ic "*.slurm" , "*.sbatch" , "*.pbs" , "slurm-*.out" , "Snakefile" , "*.nf" , "*.wdl" .
+.It Ic disk
+Images of discs and the disks of virtual machines:
+.Qq Ic "*.iso" , "*.img" , "*.dmg" , "*.qcow2" , "*.vdi" , "*.vmdk" , "*.ova" .
+.It Ic model
+Three-dimensional models, scenes and parts:
+.Qq Ic "*.stl" , "*.obj" , "*.ply" , "*.gltf" , "*.glb" , "*.fbx" , "*.blend" ,
+.Qq Ic "*.step" , "*.dxf" , "*.scad" , "*.3mf" , "*.gcode" .
+.It Ic vector
+Vector drawings and diagrams:
+.Qq Ic "*.svg" , "*.ai" , "*.eps" , "*.odg" , "*.drawio" , "*.dot" , "*.tikz" .
+.It Ic subtitle
+.Qq Ic "*.srt" , "*.ass" , "*.ssa" , "*.vtt" , "*.sub" .
+.It Ic calendar
+.Qq Ic "*.ics" .
+.It Ic contact
+.Qq Ic "*.vcard" , "*.ldif" .
+.It Ic map
+.Qq Ic "*.gpx" , "*.kml" , "*.geojson" , "*.shp" , "*.gpkg" , "*.osm.pbf" .
+.It Ic torrent
+.Qq Ic "*.torrent" , "*.metalink" .
+.It Ic archive
+Archives and the packages a distribution ships:
+.Qq Ic "*.tar" , "*.zip" , "*.gz" , "*.xz" , "*.zst" , "*.deb" , "*.apk" .
+.It Ic game
+Cartridges, ROMs and disc images of games:
+.Qq Ic "*.nes" , "*.sfc" , "*.gba" , "*.z64" , "*.chd" , "*.cue" .
+.It Ic audio
+.Qq Ic "*.mp[23]" , "*.m4a" , "*m3u" , "*.ogg" , "*.opus" , "*.flac" , "*.mid*" .
+.It Ic video
+.Qq Ic "*.mp4" , "*.webm" , "*.mkv" , "*.mov" , "*.avi" , "*.vob" .
+.It Ic image
+.Qq Ic "*.png" , "*.bmp" , "*.gif" , "*.jpg" , "*.svg" , "*.webp" , "*.tif*" , "*.ico*" .
+.It Ic font
+.Qq Ic "*.tt[fc]" , "*.otf" , "*.woff2" , "*.pcf" , "*.bdf" .
+.It Ic mail
+.Qq Ic "*.eml" , "*.mbox" , "*.msg" .
+.It Ic database
+.Qq Ic "*.db" , "*.sqlite" , "*.sqlite3" , "*.sql" .
+.It Ic info
+The documentation that comes with software:
+.Qq Ic "*.[1-9]" , "README*" , "COPYING*" , "LICENSE*" , "CHANGELOG*" , "AUTHORS*" .
+.It Ic formula
+.Qq Ic "*.tex" , "*.latex" , "*.bib" , "*.cls" , "*.sty" , "*.texi" .
+.It Ic spreadsheet
+.Qq Ic "*.csv" , "*.tsv" , "*.xls*" , "*.ods" .
+.It Ic presentation
+.Qq Ic "*.ppt*" , "*.odp" .
+.It Ic makefile
+What is built and how:
+.Qq Ic "*akefile" , "*.mk" , "*.m4" , "*.cmake" , "meson.build" , "*.bazel" , "Dockerfile*" , "configure" .
+.It Ic patch
+.Qq Ic "*.patch" , "*.diff" , "*.rej" .
+.It Ic vcs
+What a version control system is told:
+.Qq Ic ".gitignore" , ".gitattributes" , ".gitconfig" , "Jenkinsfile" .
+.It Ic header
+.Qq Ic "*.h" , "*.hpp" , "*.hxx" , "*.inl" , "*.cuh" .
+.It Ic code
+Programming languages:
+.Qq Ic "*.c" , "*.cpp" , "*.m" , "*.f" , "*.pas" , "*.java" , "*.go" , "*.rs" , "*.hs" , "*.s" .
+.It Ic script
+Interpreted languages and shells:
+.Qq Ic "*.sh" , "*.zsh" , "*.py" , "*.pl" , "*.rb" , "*.lua" , "*.php" , "*.js" , "*.el" .
+.It Ic markup
+.Qq Ic "*.htm*" , "*.xml" , "*.css" , "*.rss" , "*.ui" .
+.It Ic data
+Data in a form meant for programs rather than for people:
+.Qq Ic "*.json" , "*.yaml" , "*.toml" , "*.proto" , "*.po" , "*.parquet" , "*.h5" , "*.pkl" .
+.It Ic env
+Environment files, of the kind that hold the settings and the secrets of one
+project:
+.Qq Ic ".env*" , "*.env" , "env" .
+.It Ic config
+.Qq Ic "*.conf" , "*.cfg" , "*.ini" , "*.rc" , "*.service" , ".Xresources" , ".vimrc" , ".profile" .
+.It Ic binary
+Machine code and its near relatives:
+.Qq Ic "*.bin" , "*.exe" , "*.dll" , "*.ko" , "*.class" , "*.py[co]" , "*.wasm" .
+.It Ic object
+.Qq Ic "*.o" , "*.so" , "*.a" .
+.It Ic document
+.Qq Ic "*.pdf" , "*.epub" , "*.djvu" , "*.txt" , "*.md" , "*.org" , "*.rtf" , "*.doc[xm]" , "*.odt" .
+.It Ic executable
+.Qq Ic "*.desktop" ,
+and, by the type of a file rather than by its name, anything with the
+executable bit set.
+.El
+.Pp
+Directories are matched in the same way, of which only these have patterns of
+their own:
+.Bl -tag -width Ds
+.It Ic link_dir
+.Qq Ic "*"
+that is a directory and a symbolic link.
+.It Ic link_broken
+.Qq Ic "*"
+that is a link to nowhere.
+.It Ic science_dir
+A directory of science; given to no directory by default, but to the ones
+the
+.Ic fileIcons
+resource names, such as
+.Qq Ic "~/qe/=science_dir" .
+.It Ic home_dir
+.Qq Ic "~/" ,
+the directory a user's files begin in.
+.It Ic dir
+.Qq Ic "*" ,
+every other directory.
+.El
+.Pp
+Every file that matched none of the patterns above is drawn with
+.Ic file .
+The remaining directory icons have no patterns, because which directory is
+which is a matter of the names a user gives them;
+associate them yourself with the
+.Ic fileIcons
+resource:
+.Ic apps_dir , code_dir , database_dir , documents_dir , downloads_dir ,
+.Ic games_dir , images_dir , config_dir , mail_dir , meme_dir , music_dir ,
+.Ic videos_dir , trash_dir , mount_dir .
+.Sh SCALING
+.Nm xfiles
+sizes the whole interface from a single number: the width, in pixels, that
+icons are drawn at.
+The width of a column, the size of the font, the size of the scroller, the
+length of a name and the thickness of a line are all fractions of it, so the
+interface keeps the same proportions whatever the screen is.
+.Pp
+The size of an icon is found out as follows, in order of precedence.
+.Bl -tag -width Ds
+.It Ic iconSize
+The size, in pixels, that icons are drawn at, whatever the screen says.
+.It Ic dpi
+The density of the screen, in dots per inch.
+Icons are drawn
+.Ic "48 * dpi / 96"
+pixels wide, which is three quarters of the size the interface was designed for
+on a screen of 96 dots per inch.
+When neither this resource nor
+.Ic iconSize
+is set,
+.Nm xfiles
+reads the
+.Ic dpi
+member of the
+.Ic Xft
+class, which is the conventional place where the density of the screen is
+configured.
+Failing that, it computes the density from the physical size in millimeters
+that the X server reports for the screen.
+The result is clamped between 64 and 480 dots per inch.
+.El
+.Pp
+Icons are rasterised from their SVG documents at the size they are drawn at,
+and the font is opened with a size given in pixels, so nothing is ever enlarged
+after being drawn: text stays sharp and the lines of an icon keep their
+thickness on a dense screen.
+.Pp
+.Nm xfiles
+watches the
+.Ic RESOURCE_MANAGER
+property of the root window.
+When it changes, which is what
+.Xr xrdb 1
+with the
+.Fl merge
+option does,
+.Nm xfiles
+reads its resources again and redraws the interface at the new size.
+A window whose size was chosen by
+.Nm xfiles
+is resized together with it; a window whose size was chosen by the user is left
+alone.
+Thumbnails are asked for at the size icons are drawn at, and are asked for
+again when the density changes; they are cached under their size, so a
+change of density neither blurs them nor stretches them, and a screen that
+goes back to the density it had finds its thumbnails where it left them.
+.Sh RESOURCES
+.Nm xfiles
+understands the following X resources.
+They must be prefixed with either the
+.Qq Ic "XFiles"
+class or the name given with the
+.Fl N
+command-line option, followed by a period.
+.Pp
+They are gathered, in this order, from the resource database of the display,
+from the file
+.Pa $XDG_CONFIG_HOME/xfiles/Xresources ,
+from the
+.Ev RESOURCES_DATA
+environment variable and from the
+.Fl X
+option; of two databases that say different things about the same resource,
+the one read later wins.
+The file is read once, when a window is opened, and a window that
+.Nm
+opens for a directory is given what was read as well; it is a way of keeping a
+setting for
+.Nm
+alone, over the restarts of it, without any other program finding it set.
+The file is a resource database like that of the display, so the file
+.Pa examples/Xresources
+of the sources can be copied to it as it is.
+When
+.Ev XDG_CONFIG_HOME
+is not set, the file is looked for in
+.Pa ~/.config/xfiles/Xresources .
+.Bl -tag -width Ds
+.It Ic activeBackground
+Background color for selected entries.
+.It Ic activeForeground
+Text color for selected entries.
+.It Ic accentColor
+Color of the marks that tell which entry is highlighted:
+the underline of its name and the rule above the status bar.
+.It Ic scienceColor
+Color of the icons of science: sequences, molecules, quantum chemistry,
+measurements and notebooks.
+The default is a neon amber,
+.Ic #FFAA33 .
+.It Ic alertColor
+Color of the icons of the entries that deserve a second look,
+such as symbolic links that lead nowhere, core dumps, secrets, signatures and
+the leftovers of other programs.
+.It Ic background
+Background color.
+.It Ic dirColor
+Color of the icons of directories.
+.It Ic dpi
+Dots per inch that the screen has.
+See
+.Sx SCALING
+below.
+.It Ic execColor
+Color of the icons of executables, sources, headers, scripts, build files,
+markup, data and configuration files.
+.It Ic faceName
+Font for drawing text.
+If the value is prefixed with
+.Qq Ic "xft:"
+(case insensitive), then
+.Nm xfiles
+uses the Xft library for drawing text;
+and fallback fonts can be specified by delimiting the fonts with commas.
+If the value is prefixed with
+.Qq Ic "x:"
+or
+.Qq Ic "x11:"
+(case insensitive), then
+.Nm xfiles
+uses the X11 library for drawing text;
+if only one font is specified, regular X11 fonts are used;
+if two or more fonts are specified (delimited with commas), a
+.Ft XFontSet
+is used
+(but that is not reliable, and depends on the locale,
+so it is better to not use more than one X11 font).
+Without a prefix of its own, a value is first tried as the name of an X11
+core font, and is only handed to Xft when no such font was found;
+a machine that still carries the old bitmap font aliases therefore answers a
+face of its own rather than the one that was asked for.
+Prefix a value with
+.Qq Ic "xft:"
+to have it mean the same thing on every machine.
+When this resource is not set at all,
+.Qq Ic "xft:DejaVu Sans"
+is asked for, a face that carries the glyphs and the joining tables of most of
+the scripts a file name is ever written in;
+where it is not installed, the font configuration of the machine substitutes a
+face of its own.
+The names under the icons are written in this same face, at the size of
+.Ic labelSize .
+Text drawn with Xft is taken through the Unicode Bidirectional Algorithm and
+shaped before it reaches the screen, so that a name written in an Arabic or a
+Hebrew script comes out joined up and read from right to left;
+a face that has neither the glyphs of a script nor the tables that say how its
+letters join shows such a name as a row of boxes.
+.It Ic faceSize
+The size, in points, of the font.
+Because a point is a physical unit and not a pixel,
+the font is bigger on a denser screen;
+see
+.Sx SCALING
+below.
+This only affects Xft fonts.
+.It Ic fileIcons
+Sequence of associations between file patterns and icon names.
+Each association has the form
+.Ic "PATTERN=ICON" .
+And associations must be delimited with either newline characters or colon characters.
+See
+.Sx ICONS
+above for a list of supported icons.
+.It Ic foreground
+Text color.
+.It Ic iconColor
+Color of the icons of plain files and of the documentation that comes with
+software.
+.It Ic iconColors
+Color that a single icon is drawn in, by the name the icon has in
+.Ic fileIcons .
+Each association has the form
+.Ic "ICON=COLOR" ,
+and the associations are delimited with either commas or spaces; a color is one
+that the X server understands, such as
+.Ic "#CC66FF" .
+An icon that is not named here is drawn in the color of the family it belongs
+to;
+a name that is not the name of an icon, and a color that cannot be read, are
+simply ignored.
+See
+.Sx ICONS
+above for the names of the icons.
+.It Ic iconSize
+The width and the height, in pixels, that icons are drawn at.
+See
+.Sx SCALING
+below.
+.It Ic labelSize
+The size, in points, of the font that the names under the icons are written in.
+A name is a caption rather than a headline, so it is written smaller than the
+rest of the interface, which is drawn at the size of
+.Ic faceSize ;
+the face it is written in is the one of
+.Ic faceName .
+This only affects Xft fonts.
+.It Ic mediaColor
+Color of the icons of documents, spreadsheets, presentations, TeX documents,
+fonts, mail, databases, archives, games, images, sounds and videos.
+.It Ic opacity
+Background opacity as a floating point number from 0.0 to 1.0.
+Note that, for transparency to work, a compositor is required to be running.
+.It Ic spatialBrowse
+Whether opening a directory shows it in a window of its own.
+This is the default:
+every directory keeps the window it was given, so that the directories one
+works with stay where they were put, and
+.Nm xfiles
+opens another window of itself for the directory it was told to open.
+Going up to the parent directory with BackSpace or the menu, typing a path and the back and forward
+buttons still move this window, because they leave the directory behind
+rather than add one.
+A window that
+.Nm
+opens is given the options and the resources of the window that opened it, so
+that it is configured just as its parent was.
+Set this resource to
+.Ic false , off
+or
+.Ic 0
+to have a window move from one directory to the next instead.
+.It Ic springDelay
+How long, in milliseconds, a drag is to be held over a folder for the folder to
+spring open (see
+.Sx Spring-loaded folders ) .
+The default is 750; 0 never springs a folder open.
+.It Ic springKeepOpen
+Whether a window that was sprung open stays open once files are dropped into
+it, as a window like any other.
+This is the default; set it to
+.Ic false , off
+or
+.Ic 0
+to have it close as well once the drop is done.
+.It Ic statusBarEnable, enableStatusBar
+Whether a status bar listing information about the highlighted file should be displayed.
+The status bar can be enabled
+(if this resource is set to
+.Ic true )
+or disabled
+(if set to
+.Ic false ) .
+Either option can be used (they are synonyms).
+.El
+.Sh PROPERTIES
+.Nm xfiles
+sets the following properties on its window:
+.Bl -tag -width Ds
+.It Ic "_CONTROL_CWD"
+Contains the current working directory.
+.It Ic "_CONTROL_STATUS"
+Contains information about the current highlighted file
+(the same information displayed on the status bar, if enabled).
+.El
+.Pp
+.Nm xfiles
+reads the following properties on its window:
+.Bl -tag -width Ds
+.It Ic "_CONTROL_GOTO"
+When this property is modified,
+.Nm xfiles
+tries to change the current directory, if possible.
+If this property is set to
+.Qq Ic "-" ,
+.Nm xfiles
+goes to the previous directory in history.
+If this property is set to
+.Qq Ic "+" ,
+.Nm xfiles
+goes to the next directory in history.
+Otherwise, it goes to the directory whose path is equal to this property's value.
+.El
+.Sh ENVIRONMENT
+The following environment variables affect the execution of
+.Nm .
+.Bl -tag -width Ds
+.It Ev CACHEDIR
+Path to a cache directory where the
+.Pa thumbnails
+directory is created.
+When neither this variable nor
+.Ev XDG_CACHE_HOME
+is set, or when neither of them holds a path, the cache directory
+.Pa .cache
+under the home directory is used, as the desktop specification promises.
+.It Ev DISPLAY
+The display to start
+.Nm xfiles
+on.
+.It Ev OPENER
+Program to be called to open files, with the path of the file after it.
+Defaults to
+.Xr xdg-open 1 .
+Which program opens a given file is what this program is asked to settle:
+.Nm xfiles
+keeps no list of kinds of files and the programs that open them.
+.It Ev RESOURCES_NAME
+Specify the name used to retrieve resources.
+See
+.Fl N
+above.
+.It Ev RESOURCES_DATA
+Specify additional resources.
+See
+.Fl X
+above.
+.It Ev TERMINAL
+Program to be called to open a terminal in the directory that a window is
+looking at.
+Defaults to
+.Ic x-terminal-emulator .
+.It Ev "VISUAL, EDITOR"
+Program to write the selected files with, from the menu of the files or with
+the key
+.Ic Ctrl-E .
+.Ev VISUAL
+is read first and
+.Ev EDITOR
+after it, which is how the two are read elsewhere.
+There is no default: an editor that is guessed is the wrong editor half of the
+time, and the menu of a file says that an editor is wanted by drawing
+.Ql edit
+greyed out until one is named.
+.It Ev XDG_CACHE_HOME
+Value used when
+.Ev CACHEDIR
+is not set.
+When it holds no path either, the cache directory
+.Pa .cache
+under the home directory is used.
+.It Ev XDG_CONFIG_HOME
+Directory that the configuration of the user is kept under.
+The resource database of
+.Nm xfiles
+is looked for in it; see
+.Sx RESOURCES
+above.
+.El
+.Pp
+The following environment variables are set by
+.Nm xfiles
+and can affect the execution of the commands run by it.
+.Bl -tag -width Ds
+.It Ev "WINDOWID"
+A string containing the id number, in decimal ASCII characters,
+of the X Window created by the current
+.Nm xfiles
+process.
+Note that this string contains the number in decimal notation,
+not in hexadecimal (as is usually exchanged by a few X applications).
+.El
+.Sh SEE ALSO
+.Xr xdg-mime 1 ,
+.Xr xdg-open 1 ,
+.Xr xrdb 1 ,
+.Xr X 7
+.Sh CAVEATS
+.Nm xfiles
+is a work-in-progress.
+Some features remain to be implemented.

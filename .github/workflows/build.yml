@@ -1,0 +1,29 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        configure: ["", "--without-heif --without-poppler --without-ffmpeg"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential autoconf automake pkg-config \
+            libx11-dev libxext-dev libxcursor-dev libxrender-dev libxft-dev libfontconfig-dev libcairo2-dev librsvg2-dev libglib2.0-dev libharfbuzz-dev libfribidi-dev libimlib2-dev libheif-dev libpoppler-glib-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev
+      - name: Bootstrap
+        run: ./autogen.sh
+      - name: Configure
+        run: ./configure ${{ matrix.configure }}
+      - name: Build
+        run: make -j$(nproc)
+      - name: Distcheck
+        run: make -j$(nproc) distcheck DISTCHECK_CONFIGURE_FLAGS="${{ matrix.configure }}"
