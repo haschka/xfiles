@@ -129,9 +129,30 @@ library was left out is drawn as its icon.
 Optionally, copy `./examples/Xresources` to `~/.config/xfiles/Xresources`;
 `make install` puts a copy in the documentation directory.
 
-A Gentoo ebuild is in the overlay at <https://github.com/haschka/gentoo-overlay>
-(`x11-misc/xfiles`), with the USE flags `heif`, `pdf`, and `ffmpeg` for the
-optional thumbnails.
+### Gentoo
+
+`gentoo/x11-misc/xfiles/` carries a live ebuild (`xfiles-9999.ebuild`), which
+builds the default branch straight from GitHub, so push this repository there
+first.  The USE flags `heif`, `pdf`, and `ffmpeg` (all on by default) choose the
+optional thumbnails.  To install it into a local repository, `/var/db/repos/local`
+below:
+
+```sh
+sudo mkdir -p /etc/portage/repos.conf
+sudo eselect repository create local         # app-eselect/eselect-repository
+sudo mkdir -p /var/db/repos/local/x11-misc
+sudo cp -r gentoo/x11-misc/xfiles /var/db/repos/local/x11-misc/
+
+sudo mkdir -p /etc/portage/package.accept_keywords
+echo 'x11-misc/xfiles **' | sudo tee /etc/portage/package.accept_keywords/xfiles
+sudo emerge -av x11-misc/xfiles
+```
+
+The `**` line is needed because a live ebuild carries no KEYWORDS;
+run `sudo ebuild /var/db/repos/local/x11-misc/xfiles/xfiles-9999.ebuild
+manifest` first if your repository does not use thin manifests.  The ebuild
+pulls in `dev-vcs/git`, autoconf/automake and every library listed above by
+itself.
 
 XFiles asks other programs only for what it cannot show in a window of its own,
 and looks for them in `$PATH` the way a shell does: the opener named by

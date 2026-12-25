@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<email>haschka@users.noreply.github.com</email>
+		<name>haschka</name>
+	</maintainer>
+	<upstream>
+		<remote-id type="github">haschka/xfiles</remote-id>
+		<bugs-to>https://github.com/haschka/xfiles/issues</bugs-to>
+	</upstream>
+	<use>
+		<flag name="ffmpeg">Draw thumbnails of films with <pkg>media-video/ffmpeg</pkg></flag>
+		<flag name="heif">Draw thumbnails of HEIF, HEIC and AVIF pictures with <pkg>media-libs/libheif</pkg></flag>
+		<flag name="pdf">Draw thumbnails of PDF documents with poppler-glib from <pkg>app-text/poppler</pkg></flag>
+	</use>
+	<longdescription>
+		XFiles is a spatial file manager for X11: a grid of scalable neon icons,
+		one window per directory, drag and drop between windows and other
+		programs, spring-loaded folders, and thumbnails of pictures, PDF
+		documents and films.  It shares its interface with nebu, pinsel and
+		veda: black, white text and #66ccff, DejaVu Sans Mono 8 at Xft.dpi,
+		emacs keys and M-x.
+	</longdescription>
+</pkgmetadata>
