@@ -1,4 +1,7 @@
+#include <sys/stat.h>
+
 #include <ctype.h>
+#include <dirent.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -28,7 +31,6 @@
 #include <control/dragndrop.h>
 #include <control/font.h>
 #include <control/menu.h>
-#include <control/prompt.h>
 
 #include "icons.h"
 #include "render.h"
@@ -76,8 +78,6 @@
 	X(MEDIACOLOR,"MediaColor",       "mediaColor")        \
 	X(ALERTCOLOR,"AlertColor",       "alertColor")        \
 	X(SCIENCECOLOR,"ScienceColor",   "scienceColor")      \
-	X(STATUSBAR, "StatusBarEnable",  "statusBarEnable")   \
-	X(BARSTATUS, "EnableStatusBar",  "enableStatusBar")   \
 	X(SPATIAL,   "SpatialBrowse",    "spatialBrowse")     \
 	X(OPACITY,   "Opacity",          "opacity")           \
 	X(SPRINGDELAY,"SpringDelay",     "springDelay")       \
@@ -89,10 +89,30 @@
  * the machine decides: it is a typewriter face on some of them, and a face
  * that cannot join letters or write from the right on others.
  */
-#define DEFAULT_FACENAME "xft:DejaVu Sans"
+#define DEFAULT_FACENAME "xft:DejaVu Sans Mono,DejaVu Sans,Noto Sans CJK JP"
 
-#define STATUSBAR_HEIGHT(w) ((w)->fonth * 2)
-#define STATUSBAR_MARGIN(w) ((w)->fonth / 2)
+/*
+ * The interface of nebu, pinsel, veda and netglobe (see INTERFACE.md of
+ * them): white writing on black, #66ccff for what has the focus, DejaVu Sans
+ * Mono 8 at Xft.dpi, and every length a fraction of the height of a line.
+ * The accent and the colours of the selection may be given by resources;
+ * the rest of the palette is the palette of the desktop.
+ */
+#define PAL(r,g,b) { \
+	.red = 0x##r##r, .green = 0x##g##g, .blue = 0x##b##b, .alpha = 0xFFFF \
+	}
+#define C_TEXT    PAL(e6,e6,e6)
+#define C_DIM     PAL(7a,7a,7a)
+#define C_GRID    PAL(1c,1c,1c)
+#define C_HDRSEL  PAL(0f,2a,38)
+#define C_WARN    PAL(ff,ff,66)
+#define C_ERROR   PAL(ff,66,66)
+#define C_OK      PAL(66,ff,66)
+
+#define FONT_SIZE       8.0     /* points, of the interface and of the names */
+#define MESSAGE_TIME    8000    /* milliseconds a message stays in the echo area */
+#define MAXCAND         512     /* completions kept for the minibuffer */
+#define SHOWCAND        10      /* completions shown above it */
 
 enum {
 	XEMBED_EMBEDDED_NOTIFY,
@@ -127,7 +147,8 @@ enum {
 	 */
 	DESIGN_DPI      = 96,                   /* resolution this was designed for */
 	DESIGN_ICON     = 64,                   /* size of an icon or of a thumbnail */
-	DESIGN_ITEM     = 160,                  /* width of an item (icon + margins) */
+	DESIGN_ITEM     = 192,                  /* width of an item (icon + margins);
+	                                         * room for twenty letters of the mono face */
 	DESIGN_MARGIN   = 16,                   /* margin above the first row */
 	DESIGN_LABELPAD = 8,                    /* space left beside a label */
 	DESIGN_SCROLLER = 32,                   /* size of the scroller */
@@ -183,13 +204,34 @@ enum {
 	COLOR_LAST,
 };
 
+/* the colours of the interface that no resource changes */
+enum {
+	PAL_TEXT,
+	PAL_DIM,
+	PAL_GRID,
+	PAL_HDRSEL,
+	PAL_WARN,
+	PAL_ERROR,
+	PAL_OK,
+	PAL_LAST,
+};
+
+/* what the minibuffer is asked for */
+enum {
+	MB_TEXT,        /* a line; TAB completes file names */
+	MB_PLAIN,       /* a line, nothing to complete */
+	MB_COMMAND,     /* a command, M-x */
+	MB_DESCRIBE,    /* a command to describe, C-h f */
+	MB_YESNO,       /* y or n */
+	MB_ISEARCH,     /* a name looked for as it is typed */
+};
+
 enum Layer {
 	LAYER_CANVAS,
 	LAYER_ICONS,
 	LAYER_SELALPHA,
 	LAYER_RECTALPHA,
 	LAYER_SCROLLER,
-	LAYER_STATUSBAR,
 	LAYER_LAST,
 };
 
@@ -411,12 +453,7 @@ struct Widget {
 	 */
 	Window scroller;                /* the scroller popup window */
 
-	/*
-	 * The bar a line of writing is asked in, while it is open; it is part
-	 * of the window and is resized with it.
-	 */
-	CtrlPrompt *prompt;
-	XIM xim;                        /* input method of the prompts, opened once */
+	XIM xim;                        /* input method of the minibuffer */
 
 	/*
 	 * The panel that tells how far a long operation on files has gone,
@@ -433,9 +470,47 @@ struct Widget {
 	int handlew;                    /* size of scroller handle */
 
 	/*
-	 * Statusbar describing highlighted item.
+	 * The two bars of the window, the echo area in the bottom one, and the
+	 * keys; see "keys, the minibuffer and the bars" below.
 	 */
-	Bool status_enable;
+	int barh;                       /* height of a bar: a line and two pads */
+	int pad;                        /* a quarter of a line */
+	int top;                        /* where the icons begin: under the top bar */
+	Bool focused;                   /* the window has the keyboard */
+	Picture palette[PAL_LAST];      /* the fixed colours of the interface */
+	int basedpi;                    /* the resolution before C-x C-= */
+	int textscale;                  /* steps of C-x C-= (or C-x C--) */
+	XIC xic;                        /* writing in the minibuffer */
+	char message[512];              /* what the echo area says */
+	int messagekind;
+	struct timespec messagetime;
+	char pending[64];               /* a prefix key typed: C-x, C-c, C-h */
+	Bool describing;                /* C-h k: the next key is described */
+	int mark;                       /* C-SPC: where the region starts, or -1 */
+	const struct WidgetCommand *pcmds;      /* the commands of the program */
+	int npcmds;
+	const struct WidgetKey *pkeys;          /* and its keys */
+	int npkeys;
+	struct {
+		Bool open;
+		int kind;
+		char label[128];
+		char text[PATH_MAX];
+		int len, caret;
+		int mark;               /* C-SPC in the line: where the region starts, or -1 */
+		char kill[PATH_MAX];    /* the last text killed in the minibuffer, for C-y */
+		int sel, first;         /* chosen completion (-1: none), the first shown */
+		Bool moved;             /* C-n / C-p chose one */
+		Bool failing;           /* isearch found nothing */
+	} mb;
+	char *cand[MAXCAND];            /* the completions of the minibuffer */
+	const char *candnote[MAXCAND];  /* and what is written at their right */
+	int ncand;
+	const char *const *asklist;     /* what a y-or-n question is about, */
+	int nasklist;                   /* listed above it while it is asked */
+	Bool help;                      /* the help pane is open */
+	int helpscroll;                 /* lines of it scrolled away */
+	int helpw;                      /* its width, while it is open */
 
 	/*
 	 * Whether opening a directory shows it in a window of its own
@@ -495,6 +570,7 @@ static char const *ELLIPSIS = "..";
 
 /* defined below, with the icons that are drawn from it */
 static void setwminicon(Widget *widget);
+static XRenderColor premultiply(XRenderColor color, unsigned short alpha);
 
 static int
 error_handler(Display *display, XErrorEvent *error)
@@ -552,7 +628,7 @@ resetlayer(Widget *widget, enum Layer layer, int width, int height)
 		PictOpClear,
 		widget->layers[layer].pict,
 		&(XRenderColor){ 0 },
-		0, 0, widget->w, widget->h
+		0, 0, width, height
 	);
 }
 
@@ -605,6 +681,9 @@ setfont(Widget *widget)
 	widget->labelfontset = labelfontset;
 	widget->fonth = ctrlfnt_height(widget->fontset);
 	widget->labelh = ctrlfnt_height(widget->labelfontset);
+	/* nebu's chain: a line, a quarter of it as padding, a bar of both */
+	widget->pad = max((widget->fonth + 2) / 4, 1);
+	widget->barh = widget->fonth + 2 * widget->pad;
 	widget->itemh = widget->iconsize + (NLINES + 1) * widget->labelh;
 	widget->ellipsisw = ctrlfnt_width(
 		widget->labelfontset, ELLIPSIS, strlen(ELLIPSIS)
@@ -784,7 +863,7 @@ setscale(Widget *widget)
 	widget->iconmargin = widget->iconsize / 2;
 	widget->labelwidth = widget->itemw
 	                     - 2 * (widget->iconsize * DESIGN_LABELPAD / DESIGN_ICON);
-	widget->linewidth = max(widget->iconsize / DESIGN_ICON, 1);
+	widget->linewidth = max((widget->dpi + DESIGN_DPI / 2) / DESIGN_DPI, 1);
 	widget->scrollersize = widget->iconsize * DESIGN_SCROLLER / DESIGN_ICON;
 	widget->handlemaxsize = max(
 		widget->scrollersize - widget->iconsize * DESIGN_HANDLE / DESIGN_ICON,
@@ -1112,14 +1191,15 @@ loadicons(Widget *widget)
 }
 
 /*
- * Icon of the window, for the window manager to draw in its title bar and
- * in its task bar; it is the icon of a directory, drawn at each of the
- * sizes window managers are known to ask for.
+ * Icon of the window, for the window manager to draw in its title bar, in
+ * its task bar and where it puts iconified windows; it is the neon icon of a
+ * directory, glowing in the accent as the icons of the other programs of the
+ * desktop do, drawn at each of the sizes window managers are known to ask for.
  */
 static void
 setwminicon(Widget *widget)
 {
-	static int const sizes[] = { 16, 32, 48, 64 };
+	static int const sizes[] = { 16, 32, 48, 64, 128 };
 	struct Image image;
 	struct Tint tint;
 	unsigned long *data, *icons, *tmp;
@@ -1128,13 +1208,13 @@ setwminicon(Widget *widget)
 	size_t i, npix;
 
 	tint = (struct Tint){
-		.red   = widget->tints[TINT_DIR].red >> 8,
-		.green = widget->tints[TINT_DIR].green >> 8,
-		.blue  = widget->tints[TINT_DIR].blue >> 8,
+		.red   = widget->colors[SELECT_NOT][COLOR_ACCENT].chans.red >> 8,
+		.green = widget->colors[SELECT_NOT][COLOR_ACCENT].chans.green >> 8,
+		.blue  = widget->colors[SELECT_NOT][COLOR_ACCENT].chans.blue >> 8,
 	};
 	icons = NULL;
 	for (i = 0; i < LEN(sizes); i++) {
-		if (rendericon(&image, icon_types[icon_for_dir].svg, sizes[i], tint, False) == -1)
+		if (rendericon(&image, icon_types[icon_for_dir].svg, sizes[i], tint, sizes[i] >= 32) == -1)
 			continue;
 		/* the pixels of the image are consumed by this call */
 		data = imagetowinicon(&image);
@@ -1174,146 +1254,14 @@ setwminicon(Widget *widget)
 	free(icons);
 }
 
+/*
+ * The bars are drawn with the rest of the window, in commitdraw(); what changed
+ * what they say asks for that to happen.
+ */
 static void
 drawstatusbar(Widget *widget)
 {
-	size_t statuslen, scrolllen;
-	int countwid, statuswid, scrollwid, rightwid;
-	char const *status;
-	char countstr[64];    /* enough for writing number of files */
-	char scrollstr[8];    /* enough for writing the percentage */
-	int scrollpct, nsel, i;
-
-	if (!widget->status_enable)
-		return;
-
-	etlock(&widget->lock);
 	widget->redraw = True;
-
-	/* clear previous content */
-	XRenderFillRectangle(
-		widget->display,
-		PictOpClear,
-		widget->layers[LAYER_STATUSBAR].pict,
-		&(XRenderColor){ 0 },
-		0, 0, widget->winw, STATUSBAR_HEIGHT(widget)
-	);
-
-	/* draw item counter */
-	nsel = 0;
-	for (i = 1; widget->issel != NULL && i < widget->nitems; i++)
-		if (widget->issel[i] != NULL)
-			nsel++;
-	if (nsel > 0) {
-		(void)snprintf(
-			countstr,
-			LEN(countstr),
-			"[%d/%d \xC2\xB7 %d selected]",
-			widget->highlight > 0 ? widget->highlight : 0,
-			widget->nitems - 1,
-			nsel
-		);
-	} else {
-		(void)snprintf(
-			countstr,
-			LEN(countstr),
-			"[%d/%d]",
-			widget->highlight > 0 ? widget->highlight : 0,
-			widget->nitems - 1      /* -1 because the first item ".." is not counted */
-		);
-	}
-	countwid = ctrlfnt_draw(
-		widget->fontset,
-		widget->layers[LAYER_STATUSBAR].pict,
-		widget->colors[SELECT_NOT][COLOR_FG].pict,
-		(XRectangle){
-			.x = STATUSBAR_MARGIN(widget),
-			.y = STATUSBAR_MARGIN(widget),
-			.width = widget->w,
-			.height = widget->fonth,
-		},
-		countstr,
-		strlen(countstr)
-	);
-	countwid += STATUSBAR_MARGIN(widget);
-
-	/* draw name of highlighted item */
-	if (widget->highlight > 0) {
-		ctrlfnt_draw(
-			widget->fontset,
-			widget->layers[LAYER_STATUSBAR].pict,
-			widget->colors[SELECT_NOT][COLOR_FG].pict,
-			(XRectangle){
-				.x = STATUSBAR_MARGIN(widget) + countwid,
-				.y = STATUSBAR_MARGIN(widget),
-				.width = widget->w,
-				.height = widget->fonth,
-			},
-			widget->items[widget->highlight].name,
-			strlen(widget->items[widget->highlight].name)
-		);
-	}
-
-	/* get percentage */
-	scrollpct = 100 * ((double)(widget->row + 1) / widget->nscreens);
-	scrollpct = min(scrollpct, 100);
-	(void)snprintf(scrollstr, LEN(scrollstr), "[%d%%]", scrollpct);
-	scrolllen = strlen(scrollstr);
-	scrollwid = ctrlfnt_width(widget->fontset, scrollstr, scrolllen);
-	rightwid = STATUSBAR_MARGIN(widget) * 2 + scrollwid;
-
-	/* get metadata */
-	if (widget->highlight > 0) {
-		status = getitemstatus(widget, widget->highlight);
-		statuslen = strlen(status);
-		statuswid = ctrlfnt_width(widget->fontset, status, statuslen);
-		rightwid += STATUSBAR_MARGIN(widget) + statuswid;
-	}
-
-	/* clear content below right side of statusbar */
-	XRenderFillRectangle(
-		widget->display,
-		PictOpClear,
-		widget->layers[LAYER_STATUSBAR].pict,
-		&(XRenderColor){ 0 },
-		widget->winw - rightwid, 0,
-		rightwid,
-		STATUSBAR_HEIGHT(widget)
-	);
-
-	/* draw percentage */
-	ctrlfnt_draw(
-		widget->fontset,
-		widget->layers[LAYER_STATUSBAR].pict,
-		widget->colors[SELECT_NOT][COLOR_FG].pict,
-		(XRectangle){
-			.x = widget->winw - scrollwid - STATUSBAR_MARGIN(widget),
-			.y = STATUSBAR_MARGIN(widget),
-			.width = scrollwid,
-			.height = widget->fonth,
-		},
-		scrollstr,
-		scrolllen
-	);
-
-	/* draw metadata for highlighted item */
-	if (widget->highlight > 0) {
-		ctrlfnt_draw(
-			widget->fontset,
-			widget->layers[LAYER_STATUSBAR].pict,
-			widget->colors[SELECT_NOT][COLOR_FG].pict,
-			(XRectangle){
-				.x = widget->winw - rightwid + STATUSBAR_MARGIN(widget),
-				.y = STATUSBAR_MARGIN(widget),
-				.width = statuswid,
-				.height = widget->fonth,
-			},
-			status,
-			statuslen
-		);
-	}
-
-	etunlock(&widget->lock);
 }
 
 /*
@@ -1436,12 +1384,6 @@ loadresources(Widget *widget, const char *str)
 		case OPACITY:
 			setopacity(widget, value);
 			break;
-		case STATUSBAR:
-		case BARSTATUS:
-			widget->status_enable =  strcasecmp(value, "on") == 0
-			                     || strcasecmp(value, "true") == 0
-			                     || strcmp(value, "1") == 0;
-			break;
 		case SPATIAL:
 			widget->spatial_browse = strcasecmp(value, "off") != 0
 			                      && strcasecmp(value, "false") != 0
@@ -1470,7 +1412,12 @@ loadresources(Widget *widget, const char *str)
 	free(oldiconcolors);
 	dpi = widget->dpi;
 	iconsize = widget->iconsize;
-	widget->dpi = getdpi(widget, xdb);
+	widget->basedpi = getdpi(widget, xdb);
+	widget->dpi = widget->basedpi;
+	for (int i = 0; i < widget->textscale; i++)
+		widget->dpi = widget->dpi * 6 / 5;
+	for (int i = 0; i > widget->textscale; i--)
+		widget->dpi = widget->dpi * 5 / 6;
 	setscale(widget);
 	if (dpi != widget->dpi || iconsize != widget->iconsize)
 		rescale = True;
@@ -1479,18 +1426,22 @@ loadresources(Widget *widget, const char *str)
 	return rescale;
 }
 
+/*
+ * The embedded window takes the place of the icons, between the two bars,
+ * and not the whole window: the top bar still says where this is and the
+ * bottom bar still holds the messages and the minibuffer.  calcsize() calls
+ * this on every change of size, a rescale (and with it new bars) included.
+ */
 static void
 embed_resize(Widget *widget)
 {
+	int y, h;
+
 	if (widget->child == None)
 		return;
-	XMoveResizeWindow(
-		widget->display,
-		widget->child,
-		0, 0,
-		widget->winw,
-		widget->winh
-	);
+	y = widget->barh;
+	h = max(widget->winh - 2 * widget->barh, 1);
+	XMoveResizeWindow(widget->display, widget->child, 0, y, widget->winw, h);
 	XSendEvent(
 		widget->display, widget->child, False, StructureNotifyMask,
 		&(XEvent){ .xconfigure = {
@@ -1499,9 +1450,9 @@ embed_resize(Widget *widget)
 			.event = widget->child,
 			.window = widget->child,
 			.x = 0,
-			.y = 0,
+			.y = y,
 			.width = widget->winw,
-			.height = widget->winh,
+			.height = h,
 			.border_width = 0,
 			.above = None,
 			.override_redirect = False,
@@ -1530,11 +1481,13 @@ calcsize(Widget *widget, int w, int h)
 		widget->winh = h;
 		widget->ydiff = 0;
 	}
-	if (widget->status_enable)
-		widget->h = max(widget->winh - STATUSBAR_HEIGHT(widget), widget->itemh);
-	else
-		widget->h = widget->winh;
-	widget->w = widget->winw;
+	/* the icons are between the two bars, left of the help pane */
+	widget->top = widget->barh;
+	widget->helpw = 0;
+	if (widget->help)
+		widget->helpw = min(max(widget->fonth * 23, widget->winw * 3 / 10), widget->winw * 9 / 20);
+	widget->h = max(widget->winh - 2 * widget->barh, widget->itemh);
+	widget->w = max(widget->winw - widget->helpw, widget->itemw);
 	nrows_in_window = widget->h / widget->itemh;
 	widget->ncols = max(widget->w / widget->itemw, 1);
 	widget->nrows = max(nrows_in_window + (widget->h % widget->itemh ? 2 : 1), 1);
@@ -1556,8 +1509,7 @@ calcsize(Widget *widget, int w, int h)
 		resetlayer(widget, LAYER_SELALPHA, widget->pixw, widget->pixh);
 		ret = True;
 	}
-	resetlayer(widget, LAYER_RECTALPHA, widget->w, widget->h);
-	resetlayer(widget, LAYER_STATUSBAR, widget->winw, STATUSBAR_HEIGHT(widget));
+	resetlayer(widget, LAYER_RECTALPHA, widget->winw, widget->winh);
 	resetlayer(widget, LAYER_CANVAS, widget->winw, widget->winh);
 	embed_resize(widget);
 	etunlock(&widget->lock);
@@ -1811,6 +1763,8 @@ drawlabel(Widget *widget, int index, int x, int y)
 
 	sel = (widget->issel != NULL && widget->issel[index]) ? SELECT_YES : SELECT_NOT;
 	color = widget->colors[sel][COLOR_FG].pict;
+	if (index == widget->highlight)
+		color = widget->colors[SELECT_NOT][COLOR_ACCENT].pict;
 	text = widget->items[index].name;
 	width = widget->labelwidth;
 
@@ -1886,21 +1840,30 @@ drawlabel(Widget *widget, int index, int x, int y)
 	}
 	if (widget->issel != NULL && widget->issel[index]) {
 		/*
-		 * Paint the colour of the scheme behind the label, from the top
-		 * of its first line down over all of its lines; the lines of the
-		 * label start at (NLINES + 0.5) font heights above the bottom of
-		 * the item.
+		 * A selected item is a box of the colour of the selection around
+		 * its icon and its name: a faint fill behind them, which leaves
+		 * the glow of the icon and the writing as they are, and an outline
+		 * of the colour itself.
 		 */
-		XRenderFillRectangle(
-			widget->display,
-			PictOpOverReverse,
-			widget->layers[LAYER_ICONS].pict,
-			&widget->colors[sel][COLOR_BG].chans,
-			x + widget->itemw / 2 - maxw / 2.0 - 1,
-			y + widget->itemh - (NLINES + 0.5) * widget->labelh - 1,
-			maxw + 2,
-			n * widget->labelh + 2
-		);
+		XRenderColor fill = premultiply(widget->colors[SELECT_YES][COLOR_BG].chans, 0x2900);
+		XRenderColor edge = widget->colors[SELECT_YES][COLOR_BG].chans;
+		int lw = widget->linewidth;
+		int p = widget->labelh / 4;
+		int bw = min(max(widget->iconsize, maxw) + 2 * p, widget->itemw - 2 * lw);
+		int bx = x + (widget->itemw - bw) / 2;
+		int by = y;
+		int bh = widget->iconsize + widget->labelh / 2 + n * widget->labelh + p;
+
+		XRenderFillRectangle(widget->display, PictOpOverReverse,
+			widget->layers[LAYER_ICONS].pict, &fill, bx, by, bw, bh);
+		XRenderFillRectangle(widget->display, PictOpOver,
+			widget->layers[LAYER_ICONS].pict, &edge, bx, by, bw, lw);
+		XRenderFillRectangle(widget->display, PictOpOver,
+			widget->layers[LAYER_ICONS].pict, &edge, bx, by + bh - lw, bw, lw);
+		XRenderFillRectangle(widget->display, PictOpOver,
+			widget->layers[LAYER_ICONS].pict, &edge, bx, by, lw, bh);
+		XRenderFillRectangle(widget->display, PictOpOver,
+			widget->layers[LAYER_ICONS].pict, &edge, bx + bw - lw, by, lw, bh);
 	}
 }
 
@@ -1952,9 +1915,10 @@ drawitem(Widget *widget, int index)
 	);
 	drawicon(widget, index, x, y);
 	drawlabel(widget, index, x, y);
+	/* the icons of selected items keep their colour: see drawlabel() */
 	XRenderFillRectangle(
 		widget->display,
-		widget->issel[index] ? PictOpSrc : PictOpClear,
+		PictOpClear,
 		widget->layers[LAYER_SELALPHA].pict,
 		&(XRenderColor){
 			.red   = 0xFFFF,
@@ -2031,8 +1995,8 @@ iconrect(Widget *widget, int index, XRectangle *rect)
 	i = index - firstvisible(widget);
 	col = i % widget->ncols;
 	row = i / widget->ncols;
-	y = row * widget->itemh - widget->ydiff + widget->margin;
-	if (y + widget->iconsize <= 0 || y >= widget->h)
+	y = row * widget->itemh - widget->ydiff + widget->margin + widget->top;
+	if (y + widget->iconsize <= widget->top || y >= widget->top + widget->h)
 		return False;
 	*rect = (XRectangle){
 		.x = widget->x0 + col * widget->itemw + (widget->itemw - widget->iconsize) / 2,
@@ -2143,6 +2107,8 @@ drawspring(Widget *widget)
 	fillrect(widget, &charge, x, y + h - seg, t, seg);
 }
 
+static void drawbars(Widget *widget);
+
 static void
 commitdraw(Widget *widget)
 {
@@ -2161,6 +2127,7 @@ commitdraw(Widget *widget)
 		&(XRenderColor){ 0 },
 		0, 0, widget->winw, widget->winh
 	);
+	/* the icons, between the two bars */
 	XRenderComposite(
 		widget->display,
 		PictOpOver,
@@ -2169,8 +2136,8 @@ commitdraw(Widget *widget)
 		widget->layers[LAYER_CANVAS].pict,
 		0, widget->ydiff - widget->margin,
 		0, 0,
-		widget->x0, 0,
-		widget->w, widget->h
+		widget->x0, widget->top,
+		widget->w - widget->x0, widget->h
 	);
 	XRenderComposite(
 		widget->display,
@@ -2180,8 +2147,8 @@ commitdraw(Widget *widget)
 		widget->layers[LAYER_CANVAS].pict,
 		0, 0,
 		0, widget->ydiff - widget->margin,
-		widget->x0, 0,
-		widget->w, widget->h
+		widget->x0, widget->top,
+		widget->w - widget->x0, widget->h
 	);
 	XRenderComposite(
 		widget->display,
@@ -2190,32 +2157,12 @@ commitdraw(Widget *widget)
 		widget->layers[LAYER_RECTALPHA].pict,
 		widget->layers[LAYER_CANVAS].pict,
 		0, 0,
-		0, 0,
-		0, 0,
+		0, widget->top,
+		0, widget->top,
 		widget->w, widget->h
 	);
-	if (widget->status_enable) {
-		XRenderComposite(
-			widget->display,
-			PictOpOver,
-			widget->layers[LAYER_STATUSBAR].pict,
-			None,
-			widget->layers[LAYER_CANVAS].pict,
-			0, 0,
-			0, 0,
-			0, widget->h,
-			widget->winw, STATUSBAR_HEIGHT(widget)
-		);
-		XRenderFillRectangle(
-			widget->display,
-			PictOpOver,
-			widget->layers[LAYER_CANVAS].pict,
-			&widget->colors[SELECT_NOT][COLOR_ACCENT].chans,
-			0, widget->h,
-			widget->winw, widget->linewidth
-		);
-	}
 	drawspring(widget);
+	drawbars(widget);
 	XRenderFillRectangle(
 		widget->display,
 		PictOpOverReverse,
@@ -2314,10 +2261,10 @@ settitle(Widget *widget)
 		}
 	};
 	const char *titlesegmnt[] = {
-		/* title segments */
-		widget->title,
+		/* title segments: "xfiles - ~/src", as the programs of the desktop */
+		"xfiles",
 		" - ",
-		widget->class
+		widget->title,
 	};
 	size_t i, j;
 
@@ -2470,7 +2417,7 @@ getitem(Widget *widget, int row, int ydiff, int *x, int *y)
 {
 	int i, w, h;
 
-	*y -= widget->margin;
+	*y -= widget->top + widget->margin;
 	*y += ydiff;
 	*x -= widget->x0;
 	if (*x < 0 || *x >= widget->ncols * widget->itemw)
@@ -2908,7 +2855,7 @@ rectclear(Widget *widget)
 		PictOpClear,
 		widget->layers[LAYER_RECTALPHA].pict,
 		&(XRenderColor){ 0 },
-		0, 0, widget->w, widget->h
+		0, 0, widget->winw, widget->winh
 	);
 }
 
@@ -2986,8 +2933,8 @@ rectselect(Widget *widget, int srcrow, int srcydiff, int x0, int y0, int x1, int
 	/* normalize source and destination points to geometry of icon area */
 	x0 -= widget->x0;
 	x1 -= widget->x0;
-	y0 += srcydiff - widget->margin;
-	y1 += widget->ydiff - widget->margin;
+	y0 += srcydiff - widget->margin - widget->top;
+	y1 += widget->ydiff - widget->margin - widget->top;
 	x0 = min(widget->itemw * widget->ncols - 1, max(0, x0));
 	x1 = min(widget->itemw * widget->ncols - 1, max(0, x1));
 	y0 = min(widget->itemh * widget->nrows - 1, max(0, y0));
@@ -3394,8 +3341,9 @@ embed_set(Widget *widget, Time time, Window window)
 	 */
 	widget->child = window;
 	XWithdrawWindow(widget->display, widget->child, widget->screen);
-	XReparentWindow(widget->display, widget->child, widget->window, 0, 0);
+	XReparentWindow(widget->display, widget->child, widget->window, 0, widget->barh);
 	XSetWindowBorderWidth(widget->display, widget->child, 0);
+	embed_resize(widget);
 	XMapRaised(widget->display, widget->child);
 	XSync(widget->display, False);
 	embed_message(widget, time, XEMBED_EMBEDDED_NOTIFY, 0, widget->window, 0);
@@ -3454,203 +3402,2071 @@ enum events {
 	TimeoutNotify   = 1,
 };
 
+/*
+ * Keys, the minibuffer and the bars.
+ *
+ * The keys are emacs's, as in nebu, pinsel, veda and netglobe: a key is named
+ * the way emacs names it ("C-x C-f", "M-<", "<f5>"), Meta is Alt or Super, and
+ * a key is bound to a command by name in a table.  The widget has commands of
+ * its own, for what is the business of the window: moving over the items,
+ * selecting them, searching their names, the minibuffer, help.  The program
+ * that owns the window tells us its commands and their keys with
+ * widget_commands(); a key or an M-x that asks for one of them is handed back
+ * to it as a WIDGET_KEYPRESS with the name of the command.
+ *
+ * The window has a bar on top, with the name of the program in a chip of the
+ * accent and the directory, and a bar at the bottom, the echo area: it says
+ * what the highlighted file is, what was done and what went wrong, and opens as
+ * the minibuffer whenever a line is asked for, with the completions listed
+ * above it.  The help pane, on the right, is written from the tables.
+ */
+
+static int nextevent(Widget *widget, XEvent *ev, int timeout);
+
+static const XRenderColor palcolors[PAL_LAST] = {
+	[PAL_TEXT]   = C_TEXT,
+	[PAL_DIM]    = C_DIM,
+	[PAL_GRID]   = C_GRID,
+	[PAL_HDRSEL] = C_HDRSEL,
+	[PAL_WARN]   = C_WARN,
+	[PAL_ERROR]  = C_ERROR,
+	[PAL_OK]     = C_OK,
+};
+
+#define PICT_FG(w)      ((w)->colors[SELECT_NOT][COLOR_FG].pict)
+#define PICT_BG(w)      ((w)->colors[SELECT_NOT][COLOR_BG].pict)
+#define PICT_ACCENT(w)  ((w)->colors[SELECT_NOT][COLOR_ACCENT].pict)
+#define CHANS_ACCENT(w) ((w)->colors[SELECT_NOT][COLOR_ACCENT].chans)
+#define CHANS_FG(w)     ((w)->colors[SELECT_NOT][COLOR_FG].chans)
+#define ROWH(w)         ((w)->fonth + (w)->pad)
+
+/* ------------------------------------------------------------- drawing */
+
+static int
+textwidth(Widget *widget, const char *s, int len)
+{
+	return ctrlfnt_width(widget->fontset, s, len < 0 ? (int)strlen(s) : len);
+}
+
+/*
+ * Draw `text` on `dst` with its top at `y`, no wider than `maxw`: what does not
+ * fit is cut, with an ellipsis, from the end, or from the start for a path,
+ * whose end is what matters.  Returns the width it took.
+ */
+static int
+drawstring(Widget *widget, Picture dst, Picture color, int x, int y, int maxw, const char *text, Bool cutleft)
+{
+	static const char ellipsis[] = "\xE2\x80\xA6";
+	char buf[PATH_MAX + 8];
+	const char *s;
+	int len, w, ew;
+
+	if (text == NULL || maxw <= 0 || *text == '\0')
+		return 0;
+	s = text;
+	len = (int)strlen(s);
+	w = textwidth(widget, s, len);
+	if (w > maxw) {
+		ew = textwidth(widget, ellipsis, 3);
+		if (cutleft) {
+			while (*s != '\0' && textwidth(widget, s, -1) > maxw - ew) {
+				s++;
+				while (((unsigned char)*s & 0xC0) == 0x80)
+					s++;
+			}
+			(void)snprintf(buf, sizeof(buf), "%s%s", ellipsis, s);
+		} else {
+			while (len > 0 && textwidth(widget, s, len) > maxw - ew) {
+				len--;
+				while (len > 0 && ((unsigned char)s[len] & 0xC0) == 0x80)
+					len--;
+			}
+			(void)snprintf(buf, sizeof(buf), "%.*s%s", len, s, ellipsis);
+		}
+		s = buf;
+		len = (int)strlen(s);
+	}
+	return ctrlfnt_draw(
+		widget->fontset, dst, color,
+		(XRectangle){ x, y, maxw, widget->fonth },
+		s, len
+	);
+}
+
+static void
+canvasclear(Widget *widget, int x, int y, int w, int h)
+{
+	if (w > 0 && h > 0)
+		XRenderFillRectangle(widget->display, PictOpClear,
+			widget->layers[LAYER_CANVAS].pict, &(XRenderColor){ 0 },
+			x, y, (unsigned)w, (unsigned)h);
+}
+
+static void
+canvasfill(Widget *widget, const XRenderColor *color, int x, int y, int w, int h)
+{
+	if (w > 0 && h > 0)
+		XRenderFillRectangle(widget->display, PictOpSrc,
+			widget->layers[LAYER_CANVAS].pict, color,
+			x, y, (unsigned)w, (unsigned)h);
+}
+
+static int
+canvastext(Widget *widget, Picture color, int x, int y, int maxw, const char *s, Bool cutleft)
+{
+	return drawstring(widget, widget->layers[LAYER_CANVAS].pict, color, x, y, maxw, s, cutleft);
+}
+
+/* a word in a box, the way the programs of the desktop mark a mode */
+static int
+chipfit(Widget *widget, const char *s, int x, int y, int h, Picture fg, const XRenderColor *bg, int maxw)
+{
+	int w = min(textwidth(widget, s, -1) + 2 * widget->pad, max(maxw, 2 * widget->pad));
+
+	if (bg != NULL)
+		canvasfill(widget, bg, x, y, w, h);
+	canvastext(widget, fg, x + widget->pad, y + (h - widget->fonth) / 2, w, s, False);
+	return w;
+}
+
+static int
+chip(Widget *widget, const char *s, int x, int y, int h, Picture fg, const XRenderColor *bg)
+{
+	return chipfit(widget, s, x, y, h, fg, bg, INT_MAX);
+}
+
+static Bool
+messageshown(Widget *widget)
+{
+	struct timespec now;
+
+	if (widget->message[0] == '\0')
+		return False;
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+	return (now.tv_sec - widget->messagetime.tv_sec) * 1000L
+	     + (now.tv_nsec - widget->messagetime.tv_nsec) / 1000000L < MESSAGE_TIME;
+}
+
+static long
+messageleft(Widget *widget)
+{
+	struct timespec now;
+	long ms;
+
+	if (widget->message[0] == '\0')
+		return 0;
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+	ms = MESSAGE_TIME - ((now.tv_sec - widget->messagetime.tv_sec) * 1000L
+	     + (now.tv_nsec - widget->messagetime.tv_nsec) / 1000000L);
+	return ms > 0 ? ms : 0;
+}
+
+static Picture
+messagepict(Widget *widget, int kind)
+{
+	switch (kind) {
+	case WIDGET_NOTICE: return PICT_ACCENT(widget);
+	case WIDGET_OK:     return widget->palette[PAL_OK];
+	case WIDGET_WARN:   return widget->palette[PAL_WARN];
+	case WIDGET_FAIL:   return widget->palette[PAL_ERROR];
+	default:            return widget->palette[PAL_DIM];
+	}
+}
+
+static void
+drawtop(Widget *widget)
+{
+	char right[128];
+	int bh = widget->barh, lw = widget->linewidth;
+	int x, y, rw, nsel, i, pct;
+	Bool focus = widget->focused;
+	XRenderColor accent = CHANS_ACCENT(widget), fg = CHANS_FG(widget);
+
+	canvasclear(widget, 0, 0, widget->winw, bh);
+	y = (bh - lw - widget->fonth) / 2;
+	/* the chip and the rule are of the accent while the window has the
+	 * keyboard, and white when it has not, as fvwm draws its borders */
+	x = chip(widget, "xfiles", 0, 0, bh - lw,
+	         focus ? PICT_BG(widget) : PICT_FG(widget),
+	         focus ? &accent : NULL);
+	x += widget->pad;
+	nsel = 0;
+	for (i = 1; widget->issel != NULL && i < widget->nitems; i++)
+		if (widget->issel[i] != NULL)
+			nsel++;
+	i = snprintf(right, sizeof(right), "%d %s", max(widget->nitems - 1, 0),
+	             widget->nitems == 2 ? "item" : "items");
+	if (nsel > 0)
+		i += snprintf(right + i, sizeof(right) - i, " \xC2\xB7 %d selected", nsel);
+	if (widget->nscreens > 1) {
+		pct = 100 * (widget->row + 1) / widget->nscreens;
+		(void)snprintf(right + i, sizeof(right) - i, "   %d%%", min(pct, 100));
+	}
+	rw = textwidth(widget, right, -1) + widget->pad;
+	canvastext(widget, widget->palette[PAL_DIM], widget->winw - rw, y, rw, right, False);
+	x += canvastext(widget, PICT_FG(widget), x, y, widget->winw - rw - x - 2 * widget->pad,
+	                widget->title, True);
+	if (widget->mark >= 0)
+		canvastext(widget, widget->palette[PAL_DIM], x + 2 * widget->pad, y,
+		           widget->winw - rw - x - 4 * widget->pad, "mark", False);
+	canvasfill(widget, focus ? &accent : &fg, 0, bh - lw, widget->winw, lw);
+}
+
+/*
+ * What the minibuffer says it takes, at the right of it: from the whole hint
+ * down to the one thing that matters most.  The bar shows the longest that
+ * still leaves the line and its caret their room; NULL ends the list.
+ */
+static const char *const *
+mbhints(Widget *widget)
+{
+	static const char *const command[] = {
+		"TAB completes   C-n C-p choose   RET runs   C-g quits",
+		"TAB completes   RET runs   C-g quits", "RET runs   C-g quits", "C-g quits", NULL
+	};
+	static const char *const describe[] = {
+		"TAB completes   RET describes   C-g quits", "RET describes   C-g quits", "C-g quits", NULL
+	};
+	static const char *const yesno[] = { "y or n", NULL };
+	static const char *const yesnolist[] = { "y or n   C-v M-v scroll", "y or n", NULL };
+	static const char *const isearch[] = {
+		"C-s next   C-r previous   RET stops   C-g goes back",
+		"C-s next   RET stops   C-g goes back", "C-g goes back", NULL
+	};
+	static const char *const plain[] = { "RET takes it   C-g quits", "C-g quits", NULL };
+	static const char *const path[] = {
+		"TAB completes   C-n C-p choose   ~ is home   C-g quits",
+		"TAB completes   C-n C-p choose   C-g quits", "TAB completes   C-g quits", "C-g quits", NULL
+	};
+
+	switch (widget->mb.kind) {
+	case MB_COMMAND:  return command;
+	case MB_DESCRIBE: return describe;
+	case MB_YESNO:    return widget->ncand > SHOWCAND ? yesnolist : yesno;
+	case MB_ISEARCH:  return isearch;
+	case MB_PLAIN:    return plain;
+	default:          return path;
+	}
+}
+
+/*
+ * The details of the highlighted file that fit in `room`, written into buf:
+ * "size - owner - time" loses the owner first, then the time; NULL when not
+ * even the size fits.
+ */
+static Bool mbregion(Widget *widget, int *from, int *to);
+
+static const char *
+fitstatus(Widget *widget, const char *status, int room, char *buf, size_t size)
+{
+	const char *a, *b;
+
+	if (textwidth(widget, status, -1) <= room)
+		return status;
+	if ((a = strstr(status, " - ")) == NULL)
+		return NULL;
+	if ((b = strstr(a + 3, " - ")) != NULL) {
+		(void)snprintf(buf, size, "%.*s%s", (int)(a - status), status, b);
+		if (textwidth(widget, buf, -1) <= room)
+			return buf;
+	}
+	(void)snprintf(buf, size, "%.*s", (int)(a - status), status);
+	if (textwidth(widget, buf, -1) <= room)
+		return buf;
+	return NULL;
+}
+
+static void
+drawbottom(Widget *widget)
+{
+	const char *const *hints;
+	const char *status, *name;
+	char buf[192], fit[256];
+	int bh = widget->barh, lw = widget->linewidth;
+	int y0 = widget->winh - bh, y = y0 + lw + (bh - lw - widget->fonth) / 2;
+	int x, w, hw, cw, avail, start, need, rfrom, rto;
+	Picture labelcolor;
+	XRenderColor hdrsel = palcolors[PAL_HDRSEL];
+
+	canvasclear(widget, 0, y0, widget->winw, bh);
+	canvasfill(widget, &palcolors[PAL_GRID], 0, y0, widget->winw, lw);
+	if (widget->mb.open) {
+		labelcolor = PICT_ACCENT(widget);
+		if (widget->mb.kind == MB_ISEARCH && widget->mb.failing)
+			labelcolor = widget->palette[PAL_ERROR];
+		else if (widget->mb.kind == MB_YESNO)
+			labelcolor = widget->palette[PAL_WARN];
+		/* a long question keeps room for its answer, any label room for the line */
+		x = chipfit(widget, widget->mb.label, 0, y0 + lw, bh - lw, labelcolor, &hdrsel,
+		            widget->mb.kind == MB_YESNO ?
+		            widget->winw - textwidth(widget, "y or n", -1) - 3 * widget->pad :
+		            widget->winw * 2 / 3);
+		x += widget->pad;
+		/*
+		 * The line keeps the room it takes (at least a dozen digits, so
+		 * that there is room to write) and the hint gets what is left: the
+		 * longest of its forms that fits, or nothing.
+		 */
+		need = widget->mb.kind == MB_YESNO ? 0 :
+		       max(textwidth(widget, widget->mb.text, widget->mb.len),
+		           12 * textwidth(widget, "0", 1)) + lw + widget->pad;
+		hw = 0;
+		for (hints = mbhints(widget); *hints != NULL; hints++) {
+			int w = textwidth(widget, *hints, -1) + 2 * widget->pad;
+
+			if (x + need + w <= widget->winw) {
+				hw = w;
+				canvastext(widget, widget->palette[PAL_DIM], widget->winw - hw + widget->pad, y,
+				           hw - 2 * widget->pad, *hints, False);
+				break;
+			}
+		}
+		avail = widget->winw - x - (hw > 0 ? hw : widget->pad);
+		/* a line wider than the bar is shown from where the caret is seen */
+		start = 0;
+		while (start < widget->mb.caret &&
+		       textwidth(widget, widget->mb.text + start, widget->mb.caret - start) > avail - widget->pad) {
+			start++;
+			while (start < widget->mb.caret && ((unsigned char)widget->mb.text[start] & 0xC0) == 0x80)
+				start++;
+		}
+		if (widget->mb.kind != MB_YESNO && mbregion(widget, &rfrom, &rto)) {
+			/* the region, behind the writing */
+			static const XRenderColor region = { 0x2424, 0x5A5A, 0x7575, 0xFFFF };
+			int ra = rfrom > start ? textwidth(widget, widget->mb.text + start, rfrom - start) : 0;
+			int rb = rto > start ? textwidth(widget, widget->mb.text + start, rto - start) : 0;
+
+			ra = min(ra, avail);
+			rb = min(rb, avail);
+			if (rb > ra)
+				canvasfill(widget, &region, x + ra, y0 + lw + widget->pad, rb - ra,
+				           bh - lw - 2 * widget->pad);
+		}
+		if (widget->mb.kind != MB_YESNO) {
+			ctrlfnt_draw(widget->fontset, widget->layers[LAYER_CANVAS].pict,
+			             PICT_FG(widget), (XRectangle){ x, y, avail, widget->fonth },
+			             widget->mb.text + start, widget->mb.len - start);
+			cw = textwidth(widget, widget->mb.text + start, widget->mb.caret - start);
+			canvasfill(widget, &CHANS_ACCENT(widget), x + min(cw, avail - lw), y0 + lw + widget->pad,
+			           lw, bh - lw - 2 * widget->pad);
+		}
+		return;
+	}
+	x = widget->pad;
+	if (widget->pending[0] != '\0' || widget->describing) {
+		(void)snprintf(buf, sizeof(buf), "%s%s%s",
+		               widget->describing ? "describe key: " : "",
+		               widget->pending, widget->pending[0] != '\0' ? "-" : "");
+		canvastext(widget, PICT_ACCENT(widget), x, y, widget->winw - 2 * x, buf, False);
+	} else if (messageshown(widget)) {
+		canvastext(widget, messagepict(widget, widget->messagekind), x, y,
+		           widget->winw - 2 * x, widget->message, False);
+	} else if (widget->highlight > 0 && widget->highlight < widget->nitems) {
+		/*
+		 * The name comes first; the details take what the name leaves,
+		 * losing their least useful parts rather than being cut, and the
+		 * name gives up at most half the bar to them.
+		 */
+		name = widget->items[widget->highlight].name;
+		status = getitemstatus(widget, widget->highlight);
+		w = widget->winw - x - widget->pad -
+		    min(textwidth(widget, name, -1), widget->winw / 2) - 3 * widget->pad;
+		status = fitstatus(widget, status, w, fit, sizeof(fit));
+		w = status != NULL ? textwidth(widget, status, -1) + widget->pad : 0;
+		if (status != NULL)
+			canvastext(widget, widget->palette[PAL_DIM], widget->winw - w, y, w - widget->pad, status, False);
+		canvastext(widget, widget->palette[PAL_TEXT], x, y,
+		           widget->winw - w - x - (w > 0 ? 2 : 1) * widget->pad, name, False);
+	} else {
+		static const char *const idle[] = {
+			"F1 help   M-x any command   C-x C-f go to", "F1 help   M-x any command", "F1 help"
+		};
+		int k;
+
+		/* the longest that fits whole */
+		for (k = 0; k < (int)LEN(idle) - 1; k++)
+			if (textwidth(widget, idle[k], -1) <= widget->winw - 2 * x)
+				break;
+		canvastext(widget, widget->palette[PAL_DIM], x, y, widget->winw - 2 * x, idle[k], False);
+	}
+}
+
+static void
+drawcompletions(Widget *widget)
+{
+	int rh = ROWH(widget), lw = widget->linewidth;
+	int n, i, y, y0, nw;
+	XRenderColor hdrsel = palcolors[PAL_HDRSEL];
+
+	if (!widget->mb.open || widget->ncand == 0)
+		return;
+	n = min(widget->ncand - widget->mb.first, SHOWCAND);
+	y0 = widget->winh - widget->barh - n * rh - lw;
+	canvasclear(widget, 0, y0, widget->winw, n * rh + lw);
+	canvasfill(widget, &palcolors[PAL_GRID], 0, y0, widget->winw, lw);
+	for (i = 0; i < n; i++) {
+		int k = widget->mb.first + i;
+		Picture color = widget->palette[PAL_TEXT];
+
+		y = y0 + lw + i * rh;
+		if (k == widget->mb.sel) {
+			canvasfill(widget, &hdrsel, 0, y, widget->winw, rh);
+			color = PICT_ACCENT(widget);
+		}
+		nw = 0;
+		if (widget->candnote[k] != NULL && *widget->candnote[k] != '\0') {
+			nw = min(textwidth(widget, widget->candnote[k], -1) + widget->pad, widget->winw / 2);
+			canvastext(widget, widget->palette[PAL_DIM], widget->winw - nw, y + widget->pad / 2,
+			           nw - widget->pad, widget->candnote[k], False);
+		}
+		canvastext(widget, color, widget->pad, y + widget->pad / 2,
+		           widget->winw - nw - 3 * widget->pad, widget->cand[k], False);
+	}
+}
+
+static void drawhelp(Widget *widget);
+
+static void
+drawbars(Widget *widget)
+{
+	if (widget->fontset == NULL)
+		return;
+	drawhelp(widget);
+	drawcompletions(widget);
+	drawtop(widget);
+	drawbottom(widget);
+}
+
+void
+widget_message(Widget *widget, int kind, const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	(void)vsnprintf(widget->message, sizeof(widget->message), fmt, ap);
+	va_end(ap);
+	widget->messagekind = kind;
+	(void)clock_gettime(CLOCK_MONOTONIC, &widget->messagetime);
+	widget->redraw = True;
+}
+
+/* ---------------------------------------------------------------- keys */
+
+/*
+ * A key in emacs's notation: "C-x", "M-<", "C-M-v", "S-<left>", "<f1>", "RET";
+ * 0 for a modifier pressed alone.  A character that Shift makes is written as
+ * the character ("<", "?"), and Shift is written only for the keys that write
+ * nothing.
+ */
+static int
+keyname(Widget *widget, XKeyEvent *ev, char *buf, size_t size)
+{
+	KeySym ks;
+	unsigned int consumed, state = ev->state;
+	Bool ctrl = (state & ControlMask) != 0;
+	Bool meta = (state & (Mod1Mask | Mod4Mask)) != 0;
+	Bool shift = (state & ShiftMask) != 0;
+	Bool printable = False;
+	char nm[32];
+	const char *s;
+	unsigned long cp;
+	size_t i;
+
+	if (!XkbLookupKeySym(widget->display, ev->keycode,
+	                     state & ~(ControlMask | Mod1Mask | Mod4Mask), &consumed, &ks))
+		return 0;
+	if (ks == NoSymbol || IsModifierKey(ks) || ks == XK_Caps_Lock)
+		return 0;
+	switch (ks) {
+	case XK_KP_Enter:       ks = XK_Return;         break;
+	case XK_KP_Space:       ks = XK_space;          break;
+	case XK_KP_Tab:         ks = XK_Tab;            break;
+	case XK_KP_Home:        ks = XK_Home;           break;
+	case XK_KP_End:         ks = XK_End;            break;
+	case XK_KP_Left:        ks = XK_Left;           break;
+	case XK_KP_Right:       ks = XK_Right;          break;
+	case XK_KP_Up:          ks = XK_Up;             break;
+	case XK_KP_Down:        ks = XK_Down;           break;
+	case XK_KP_Prior:       ks = XK_Prior;          break;
+	case XK_KP_Next:        ks = XK_Next;           break;
+	case XK_KP_Delete:      ks = XK_Delete;         break;
+	case XK_KP_Add:         ks = XK_plus;           break;
+	case XK_KP_Subtract:    ks = XK_minus;          break;
+	case XK_KP_Multiply:    ks = XK_asterisk;       break;
+	case XK_KP_Divide:      ks = XK_slash;          break;
+	case XK_KP_Decimal:     ks = XK_period;         break;
+	default:
+		if (ks >= XK_KP_0 && ks <= XK_KP_9)
+			ks = XK_0 + (ks - XK_KP_0);
+		break;
+	}
+	switch (ks) {
+	case XK_space:          (void)snprintf(nm, sizeof(nm), "SPC");          break;
+	case XK_Return:         (void)snprintf(nm, sizeof(nm), "RET");          break;
+	case XK_Tab:            (void)snprintf(nm, sizeof(nm), "TAB");          break;
+	case XK_Escape:         (void)snprintf(nm, sizeof(nm), "ESC");          break;
+	case XK_BackSpace:      (void)snprintf(nm, sizeof(nm), "DEL");          break;
+	case XK_Delete:         (void)snprintf(nm, sizeof(nm), "<delete>");     break;
+	case XK_ISO_Left_Tab:
+		(void)snprintf(nm, sizeof(nm), "<backtab>");
+		printable = True;       /* Shift is in the name */
+		break;
+	default:
+		cp = 0;
+		if (ks > 0x20 && ks <= 0x7E)
+			cp = ks;
+		else if (ks >= 0xA0 && ks <= 0xFF)
+			cp = ks;
+		else if ((ks & 0xFF000000) == 0x01000000)
+			cp = ks & 0x00FFFFFF;
+		if (cp != 0) {
+			printable = True;
+			if (cp < 0x80) {
+				nm[0] = (char)cp; nm[1] = '\0';
+			} else if (cp < 0x800) {
+				nm[0] = (char)(0xC0 | cp >> 6);
+				nm[1] = (char)(0x80 | (cp & 0x3F));
+				nm[2] = '\0';
+			} else if (cp < 0x10000) {
+				nm[0] = (char)(0xE0 | cp >> 12);
+				nm[1] = (char)(0x80 | (cp >> 6 & 0x3F));
+				nm[2] = (char)(0x80 | (cp & 0x3F));
+				nm[3] = '\0';
+			} else {
+				nm[0] = (char)(0xF0 | cp >> 18);
+				nm[1] = (char)(0x80 | (cp >> 12 & 0x3F));
+				nm[2] = (char)(0x80 | (cp >> 6 & 0x3F));
+				nm[3] = (char)(0x80 | (cp & 0x3F));
+				nm[4] = '\0';
+			}
+			break;
+		}
+		if ((s = XKeysymToString(ks)) == NULL)
+			return 0;
+		(void)snprintf(nm, sizeof(nm), "<%s>", s);
+		for (i = 1; nm[i] != '\0'; i++)
+			nm[i] = (char)tolower((unsigned char)nm[i]);
+		break;
+	}
+	(void)snprintf(buf, size, "%s%s%s%s", ctrl ? "C-" : "", meta ? "M-" : "",
+	               (shift && !printable) ? "S-" : "", nm);
+	return 1;
+}
+
+typedef WidgetEvent (*CmdFn)(Widget *, int *, int *, char **);
+
+struct WCmd {
+	const char *name;
+	const char *group;
+	const char *doc;
+	CmdFn fn;
+};
+
+static const struct WCmd *wcmd(const char *name);
+
+/* -------------------------------------------------------- moving about */
+
+static int
+visiblerows(Widget *widget)
+{
+	return max(widget->h / max(widget->itemh, 1), 1);
+}
+
+/*
+ * Highlight item `index`, scrolling it into view.  With the mark set the
+ * selection is the region between the mark and the highlight; with Shift held
+ * it grows to the item, as a shifted arrow does elsewhere.
+ */
+static void
+moveto(Widget *widget, int index, Bool shift)
+{
+	int prev, row, newrow, nvis;
+
+	if (widget->nitems <= 0)
+		return;
+	index = max(0, min(index, widget->nitems - 1));
+	prev = widget->highlight;
+	nvis = visiblerows(widget);
+	row = index / widget->ncols;
+	newrow = widget->row;
+	if (row < newrow)
+		newrow = row;
+	else if (row >= newrow + nvis)
+		newrow = row - nvis + 1;
+	newrow = max(0, min(newrow, widget->nscreens - 1));
+	if (newrow != widget->row || (widget->ydiff != 0 && row == newrow)) {
+		widget->ydiff = 0;
+		setrow(widget, newrow);
+		drawitems(widget);
+	}
+	highlight(widget, index);
+	if (widget->mark >= 0) {
+		unselectitems(widget);
+		selectitems(widget, widget->mark, index);
+		ownprimary(widget, CurrentTime);
+	} else if (shift && prev >= 0) {
+		selectitems(widget, index, prev);
+		ownprimary(widget, CurrentTime);
+	}
+	drawstatusbar(widget);
+}
+
+static Bool keyshift;   /* Shift was held with the key that runs the command */
+static Time keytime;    /* the time of that key */
+
+static int
+hl(Widget *widget)
+{
+	return widget->highlight < 0 ? 0 : widget->highlight;
+}
+
+static WidgetEvent
+c_forward(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	moveto(w, w->highlight < 0 ? 0 : w->highlight + 1, keyshift);
+	return WIDGET_NONE;
+}
+
+static WidgetEvent
+c_backward(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	moveto(w, hl(w) - 1, keyshift);
+	return WIDGET_NONE;
+}
+
+static WidgetEvent
+c_next(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	if (w->highlight < 0)
+		moveto(w, 0, keyshift);
+	else if (w->highlight / w->ncols < (w->nitems - 1) / w->ncols)
+		moveto(w, min(w->nitems - 1, w->highlight + w->ncols), keyshift);
+	return WIDGET_NONE;
+}
+
+static WidgetEvent
+c_previous(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	if (hl(w) - w->ncols >= 0)
+		moveto(w, hl(w) - w->ncols, keyshift);
+	return WIDGET_NONE;
+}
+
+static WidgetEvent
+c_bol(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	moveto(w, hl(w) - hl(w) % w->ncols, keyshift);
+	return WIDGET_NONE;
+}
+
+static WidgetEvent
+c_eol(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	moveto(w, hl(w) - hl(w) % w->ncols + w->ncols - 1, keyshift);
+	return WIDGET_NONE;
+}
+
+static WidgetEvent
+c_bob(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	moveto(w, 0, keyshift);
+	return WIDGET_NONE;
+}
+
+static WidgetEvent
+c_eob(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	moveto(w, w->nitems - 1, keyshift);
+	return WIDGET_NONE;
+}
+
+static void
+helpscrollby(Widget *w, int lines)
+{
+	w->helpscroll = max(w->helpscroll + lines, 0);
+	w->redraw = True;
+}
+
+/* a page: the rows that are seen, but one, which is kept for the eye */
+static void
+page(Widget *w, int dir)
+{
+	int nvis = visiblerows(w), step = max(nvis - 1, 1), row, newrow, index;
+
+	if (w->help) {
+		helpscrollby(w, dir * max(w->h / ROWH(w) - 2, 1));
+		return;
+	}
+	row = w->row;
+	newrow = max(0, min(row + dir * step, w->nscreens - 1));
+	index = hl(w) + (newrow - row) * w->ncols;
+	if (newrow == row)
+		index = dir > 0 ? w->nitems - 1 : 0;
+	w->ydiff = 0;
+	setrow(w, newrow);
+	drawitems(w);
+	moveto(w, index, keyshift);
+}
+
+static WidgetEvent
+c_pagedown(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	page(w, +1);
+	return WIDGET_NONE;
+}
+
+static WidgetEvent
+c_pageup(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	page(w, -1);
+	return WIDGET_NONE;
+}
+
+static WidgetEvent
+c_recenter(Widget *w, int *s, int *n, char **t)
+{
+	int row;
+
+	(void)s; (void)n; (void)t;
+	row = hl(w) / w->ncols - visiblerows(w) / 2;
+	w->ydiff = 0;
+	setrow(w, max(0, min(row, w->nscreens - 1)));
+	drawitems(w);
+	drawstatusbar(w);
+	return WIDGET_NONE;
+}
+
+/* ------------------------------------------------------------ selecting */
+
+static WidgetEvent
+c_setmark(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	w->mark = hl(w);
+	unselectitems(w);
+	selectitem(w, w->mark, True, False);
+	widget_message(w, WIDGET_INFO, "mark set - move to select, C-g lets go");
+	return WIDGET_NONE;
+}
+
+static WidgetEvent
+c_toggle(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	if (w->highlight > 0)
+		selectitem(w, w->highlight, w->issel[w->highlight] == NULL, False);
+	if (w->sel != NULL)
+		ownprimary(w, keytime);
+	moveto(w, w->highlight + 1, False);
+	return WIDGET_NONE;
+}
+
+static WidgetEvent
+c_selectall(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	w->mark = -1;
+	selectall(w, keytime);
+	return WIDGET_NONE;
+}
+
+static WidgetEvent
+c_invert(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	w->mark = -1;
+	invertselection(w, keytime);
+	return WIDGET_NONE;
+}
+
+static WidgetEvent
+c_quit(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	w->mark = -1;
+	if (w->sel != NULL)
+		unselectitems(w);
+	widget_message(w, WIDGET_INFO, "quit");
+	return WIDGET_NONE;
+}
+
+/* --------------------------------------------------------- the window */
+
+static WidgetEvent
+c_open(Widget *w, int *s, int *n, char **t)
+{
+	(void)t;
+	if (w->highlight < 0)
+		return WIDGET_NONE;
+	s[0] = w->highlight;
+	*n = 1;
+	return WIDGET_OPEN;
+}
+
+static WidgetEvent
+c_context(Widget *w, int *s, int *n, char **t)
+{
+	(void)t;
+	/* from the keyboard, the menu is the menu of the highlighted file */
+	if (w->sel == NULL && w->highlight > 0)
+		selectitem(w, w->highlight, True, False);
+	*n = fillselitems(w, s);
+	return WIDGET_CONTEXT;
+}
+
+static WidgetEvent
+c_back(Widget *w, int *s, int *n, char **t)
+{
+	(void)w; (void)s; (void)n; (void)t;
+	return WIDGET_PREV;
+}
+
+static WidgetEvent
+c_forth(Widget *w, int *s, int *n, char **t)
+{
+	(void)w; (void)s; (void)n; (void)t;
+	return WIDGET_NEXT;
+}
+
+static WidgetEvent
+c_close(Widget *w, int *s, int *n, char **t)
+{
+	(void)w; (void)s; (void)n; (void)t;
+	return WIDGET_CLOSE;
+}
+
+/* the resolution, times 1.2 for every step of C-x C-= */
+static void
+textscale(Widget *w, int steps)
+{
+	long dpi = w->basedpi > 0 ? w->basedpi : w->dpi;
+	int i;
+
+	w->textscale = steps;
+	for (i = 0; i < steps; i++)
+		dpi = dpi * 6 / 5;
+	for (i = 0; i > steps; i--)
+		dpi = dpi * 5 / 6;
+	w->dpi = (int)max(MINIMUM_DPI / 2, min(dpi, 4 * MAXIMUM_DPI));
+	rescale(w);
+	widget_message(w, WIDGET_INFO, "text scale %+d", steps);
+}
+
+static WidgetEvent
+c_bigger(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	textscale(w, w->textscale + 1);
+	return WIDGET_INTERNAL;
+}
+
+static WidgetEvent
+c_smaller(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	textscale(w, w->textscale - 1);
+	return WIDGET_INTERNAL;
+}
+
+static WidgetEvent
+c_normal(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	textscale(w, 0);
+	return WIDGET_INTERNAL;
+}
+
+static WidgetEvent
+c_help(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	w->help = !w->help;
+	w->helpscroll = 0;
+	(void)calcsize(w, -1, -1);
+	if (w->highlight >= 0)
+		setrow(w, max(0, min(w->highlight / w->ncols, w->nscreens - 1)));
+	else
+		setrow(w, 0);
+	drawitems(w);
+	return WIDGET_NONE;
+}
+
+static WidgetEvent c_isearch(Widget *w, int *s, int *n, char **t);
+static WidgetEvent c_isearchback(Widget *w, int *s, int *n, char **t);
+static WidgetEvent c_mx(Widget *w, int *s, int *n, char **t);
+static WidgetEvent c_describekey(Widget *w, int *s, int *n, char **t);
+static WidgetEvent c_describefn(Widget *w, int *s, int *n, char **t);
+
+static const struct WCmd wcmds[] = {
+	{ "forward-item",       "move",   "highlight the next item", c_forward },
+	{ "backward-item",      "move",   "highlight the item before", c_backward },
+	{ "next-line",          "move",   "highlight the item below", c_next },
+	{ "previous-line",      "move",   "highlight the item above", c_previous },
+	{ "beginning-of-line",  "move",   "highlight the first item of the row", c_bol },
+	{ "end-of-line",        "move",   "highlight the last item of the row", c_eol },
+	{ "beginning-of-buffer","move",   "highlight the first item, the parent directory", c_bob },
+	{ "end-of-buffer",      "move",   "highlight the last item", c_eob },
+	{ "scroll-up-command",  "move",   "a page down (in the help pane while it is open)", c_pagedown },
+	{ "scroll-down-command","move",   "a page up (in the help pane while it is open)", c_pageup },
+	{ "recenter",           "move",   "scroll the highlighted item to the middle", c_recenter },
+	{ "isearch-forward",    "move",   "look for a name as it is typed; C-s again finds the next", c_isearch },
+	{ "isearch-backward",   "move",   "look for a name as it is typed, backward", c_isearchback },
+	{ "set-mark-command",   "select", "set the mark: moving selects from it to the highlight", c_setmark },
+	{ "toggle-selection",   "select", "select or unselect the highlighted item and go on", c_toggle },
+	{ "mark-whole-buffer",  "select", "select every file", c_selectall },
+	{ "invert-selection",   "select", "select the files that are not selected, and unselect the others", c_invert },
+	{ "keyboard-quit",      "select", "leave a prefix, the mark and the selection", c_quit },
+	{ "open",               "window", "open the highlighted item", c_open },
+	{ "context-menu",       "window", "the menu of the selection, or of the directory", c_context },
+	{ "history-back",       "window", "go back to the directory shown before", c_back },
+	{ "history-forward",    "window", "go forward again", c_forth },
+	{ "quit-window",        "window", "close this window", c_close },
+	{ "text-scale-increase","window", "draw everything bigger", c_bigger },
+	{ "text-scale-decrease","window", "draw everything smaller", c_smaller },
+	{ "text-scale-reset",   "window", "draw everything at the size of the screen", c_normal },
+	{ "help",               "help",   "show or hide this pane", c_help },
+	{ "describe-key",       "help",   "say what a key does", c_describekey },
+	{ "describe-function",  "help",   "say what a command does", c_describefn },
+	{ "execute-extended-command", "help", "run a command by its name", c_mx },
+};
+
+static const struct WidgetKey wkeys[] = {
+	{ "C-f", "forward-item" }, { "<right>", "forward-item" }, { "S-<right>", "forward-item" },
+	{ "l", "forward-item" },
+	{ "C-b", "backward-item" }, { "<left>", "backward-item" }, { "S-<left>", "backward-item" },
+	{ "h", "backward-item" },
+	{ "C-n", "next-line" }, { "<down>", "next-line" }, { "S-<down>", "next-line" },
+	{ "j", "next-line" },
+	{ "C-p", "previous-line" }, { "<up>", "previous-line" }, { "S-<up>", "previous-line" },
+	{ "k", "previous-line" },
+	{ "C-a", "beginning-of-line" }, { "<home>", "beginning-of-line" },
+	{ "C-e", "end-of-line" }, { "<end>", "end-of-line" },
+	{ "M-<", "beginning-of-buffer" }, { "C-<home>", "beginning-of-buffer" },
+	{ "M->", "end-of-buffer" }, { "C-<end>", "end-of-buffer" },
+	{ "C-v", "scroll-up-command" }, { "<next>", "scroll-up-command" },
+	{ "M-v", "scroll-down-command" }, { "<prior>", "scroll-down-command" },
+	{ "C-l", "recenter" },
+	{ "C-s", "isearch-forward" }, { "C-r", "isearch-backward" },
+	{ "C-SPC", "set-mark-command" }, { "C-@", "set-mark-command" },
+	{ "SPC", "toggle-selection" },
+	{ "C-x h", "mark-whole-buffer" },
+	{ "t", "invert-selection" },
+	{ "C-g", "keyboard-quit" }, { "ESC", "keyboard-quit" },
+	{ "RET", "open" },
+	{ "<menu>", "context-menu" }, { "S-<f10>", "context-menu" },
+	{ "M-<left>", "history-back" }, { "M-<right>", "history-forward" },
+	{ "C-x C-c", "quit-window" }, { "C-x k", "quit-window" },
+	{ "C-x C-=", "text-scale-increase" }, { "C-x C-+", "text-scale-increase" },
+	{ "C-x C--", "text-scale-decrease" }, { "C-x C-0", "text-scale-reset" },
+	{ "<f1>", "help" }, { "C-h b", "help" }, { "C-h ?", "help" },
+	{ "C-h k", "describe-key" }, { "C-h f", "describe-function" },
+	{ "M-x", "execute-extended-command" },
+};
+
+static const struct WCmd *
+wcmd(const char *name)
+{
+	size_t i;
+
+	for (i = 0; i < LEN(wcmds); i++)
+		if (strcmp(wcmds[i].name, name) == 0)
+			return &wcmds[i];
+	return NULL;
+}
+
+static const struct WidgetCommand *
+pcmd(Widget *widget, const char *name)
+{
+	int i;
+
+	for (i = 0; i < widget->npcmds; i++)
+		if (strcmp(widget->pcmds[i].name, name) == 0)
+			return &widget->pcmds[i];
+	return NULL;
+}
+
+/* the documentation of a command of either table; NULL when there is none */
+static const char *
+cmddoc(Widget *widget, const char *name)
+{
+	const struct WCmd *c = wcmd(name);
+	const struct WidgetCommand *p = pcmd(widget, name);
+
+	return c != NULL ? c->doc : p != NULL ? p->doc : NULL;
+}
+
+/*
+ * What a sequence of keys is bound to: 2 and the command for a whole binding,
+ * 1 for the beginning of one (a prefix), 0 for nothing.  The program's keys
+ * are looked at first, so that it may take a key of the widget over.
+ */
+static int
+lookupkeys(Widget *widget, const char *seq, const char **command)
+{
+	size_t len = strlen(seq);
+	int i, prefix = 0;
+
+	for (i = 0; i < widget->npkeys; i++) {
+		if (strcmp(widget->pkeys[i].keys, seq) == 0) {
+			*command = widget->pkeys[i].command;
+			return 2;
+		}
+		if (strncmp(widget->pkeys[i].keys, seq, len) == 0 && widget->pkeys[i].keys[len] == ' ')
+			prefix = 1;
+	}
+	for (i = 0; i < (int)LEN(wkeys); i++) {
+		if (strcmp(wkeys[i].keys, seq) == 0) {
+			*command = wkeys[i].command;
+			return 2;
+		}
+		if (strncmp(wkeys[i].keys, seq, len) == 0 && wkeys[i].keys[len] == ' ')
+			prefix = 1;
+	}
+	return prefix;
+}
+
+/* the keys of a command, as the help writes them: "C-c r, <f2>" */
+static void
+keysof(Widget *widget, const char *command, char *buf, size_t size)
+{
+	const char *bound;
+	size_t n = 0;
+	int i, j;
+
+	buf[0] = '\0';
+	for (j = 0; j < 2; j++) {
+		int nk = j == 0 ? widget->npkeys : (int)LEN(wkeys);
+		for (i = 0; i < nk; i++) {
+			const struct WidgetKey *k = j == 0 ? &widget->pkeys[i] : &wkeys[i];
+			if (strcmp(k->command, command) != 0)
+				continue;
+			/* a key the program took over is not the widget's any more */
+			if (j == 1 && lookupkeys(widget, k->keys, &bound) == 2 && strcmp(bound, command) != 0)
+				continue;
+			/* the shifted arrows are the arrows: do not write both */
+			if (strncmp(k->keys, "S-<", 3) == 0)
+				continue;
+			n += (size_t)snprintf(buf + n, n < size ? size - n : 0, "%s%s", n > 0 ? ", " : "", k->keys);
+			if (n >= size)
+				return;
+		}
+	}
+}
+
+const char *
+widget_keyof(Widget *widget, const char *command)
+{
+	int i;
+
+	for (i = 0; i < widget->npkeys; i++)
+		if (strcmp(widget->pkeys[i].command, command) == 0)
+			return widget->pkeys[i].keys;
+	for (i = 0; i < (int)LEN(wkeys); i++)
+		if (strcmp(wkeys[i].command, command) == 0)
+			return wkeys[i].keys;
+	return NULL;
+}
+
+void
+widget_commands(Widget *widget, const struct WidgetCommand *cmds, int ncmds,
+                const struct WidgetKey *keys, int nkeys)
+{
+	widget->pcmds = cmds;
+	widget->npcmds = ncmds;
+	widget->pkeys = keys;
+	widget->npkeys = nkeys;
+}
+
+/*
+ * Run a command by its name.  A command of the program is handed back to it
+ * with the items it is to work on: the selected ones, or, when nothing is
+ * selected, the highlighted one, as dired works on the file at point.
+ */
+static WidgetEvent
+runcommand(Widget *widget, const char *name, int *selitems, int *nitems, char **text)
+{
+	const struct WCmd *c;
+
+	if ((c = wcmd(name)) != NULL)
+		return c->fn(widget, selitems, nitems, text);
+	if (pcmd(widget, name) != NULL) {
+		*nitems = 0;
+		if (widget->sel != NULL)
+			*nitems = fillselitems(widget, selitems);
+		else if (widget->highlight > 0)
+			selitems[(*nitems)++] = widget->highlight;
+		*text = (char *)name;
+		return WIDGET_KEYPRESS;
+	}
+	widget_message(widget, WIDGET_FAIL, "%s is no command", name);
+	return WIDGET_NONE;
+}
+
 static WidgetEvent
 keypress(Widget *widget, XKeyEvent *xev, int *selitems, int *nitems, char **text)
 {
-	KeySym ksym;
-	unsigned int state;
-	int row[2];
-	int redrawall, previtem, index, newrow, i;
-	char *kstr;
+	char name[64], seq[sizeof(widget->pending) + 64];
+	const char *command = NULL, *doc;
+	int found;
 
-	if (!XkbLookupKeySym(widget->display, xev->keycode, xev->state, &state, &ksym))
+	if (!keyname(widget, xev, name, sizeof(name)))
 		return WIDGET_NONE;
-	switch (ksym) {
-	case XK_KP_Enter:       ksym = XK_Return;       break;
-	case XK_KP_Space:       ksym = XK_space;        break;
-	case XK_KP_Home:        ksym = XK_Home;         break;
-	case XK_KP_End:         ksym = XK_End;          break;
-	case XK_KP_Left:        ksym = XK_Left;         break;
-	case XK_KP_Right:       ksym = XK_Right;        break;
-	case XK_KP_Up:          ksym = XK_Up;           break;
-	case XK_KP_Down:        ksym = XK_Down;         break;
-	case XK_KP_Prior:       ksym = XK_Prior;        break;
-	case XK_KP_Next:        ksym = XK_Next;         break;
-	default:                                        break;
+	keyshift = (xev->state & ShiftMask) != 0;
+	keytime = xev->time;
+	if (widget->pending[0] != '\0')
+		(void)snprintf(seq, sizeof(seq), "%s %s", widget->pending, name);
+	else
+		(void)snprintf(seq, sizeof(seq), "%s", name);
+	if ((widget->pending[0] != '\0' || widget->describing) &&
+	    (strcmp(name, "C-g") == 0 || strcmp(name, "ESC") == 0)) {
+		widget->pending[0] = '\0';
+		widget->describing = False;
+		widget_message(widget, WIDGET_INFO, "quit");
+		return WIDGET_NONE;
 	}
-	/*
-	 * Control+A takes every file of the window, Control+Shift+A lets them
-	 * all go, and Control+I takes the ones that were not taken and lets go
-	 * of the ones that were.  They are answered here rather than by the
-	 * program, for a selection is the business of the window.
-	 */
-	if (FLAG(xev->state, ControlMask)) {
-		switch (ksym) {
-		case XK_a:
-		case XK_A:
-			if (FLAG(xev->state, ShiftMask))
-				unselectitems(widget);
-			else
-				selectall(widget, xev->time);
-			return WIDGET_NONE;
-		case XK_i:
-		case XK_I:
-			invertselection(widget, xev->time);
-			return WIDGET_NONE;
+	found = lookupkeys(widget, seq, &command);
+	if (found == 1) {
+		(void)snprintf(widget->pending, sizeof(widget->pending), "%s", seq);
+		widget->redraw = True;
+		return WIDGET_NONE;
+	}
+	widget->pending[0] = '\0';
+	widget->redraw = True;
+	if (widget->describing) {
+		widget->describing = False;
+		if (found == 2) {
+			doc = cmddoc(widget, command);
+			widget_message(widget, WIDGET_NOTICE, "%s runs %s%s%s", seq, command,
+			               doc != NULL ? " - " : "", doc != NULL ? doc : "");
+		} else {
+			widget_message(widget, WIDGET_INFO, "%s is undefined", seq);
+		}
+		return WIDGET_NONE;
+	}
+	if (found == 0) {
+		widget_message(widget, WIDGET_INFO, "%s is undefined - F1 lists the keys, M-x the commands", seq);
+		return WIDGET_NONE;
+	}
+	return runcommand(widget, command, selitems, nitems, text);
+}
+
+static WidgetEvent
+c_describekey(Widget *w, int *s, int *n, char **t)
+{
+	(void)s; (void)n; (void)t;
+	w->describing = True;
+	w->redraw = True;
+	return WIDGET_NONE;
+}
+
+/* --------------------------------------------------------- the minibuffer */
+
+static void
+freecands(Widget *widget)
+{
+	int i;
+
+	for (i = 0; i < widget->ncand; i++)
+		free(widget->cand[i]);
+	widget->ncand = 0;
+	widget->mb.sel = -1;
+	widget->mb.first = 0;
+	widget->mb.moved = False;
+}
+
+static void
+addcand(Widget *widget, const char *name, const char *note)
+{
+	if (widget->ncand >= MAXCAND)
+		return;
+	widget->candnote[widget->ncand] = note;
+	widget->cand[widget->ncand++] = estrdup(name);
+}
+
+static int
+candcmp(const void *a, const void *b)
+{
+	return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* "~/src" as the directory it names, in buf */
+static void
+expandtilde(const char *text, char *buf, size_t size)
+{
+	const char *home = getenv("HOME");
+
+	if (text[0] == '~' && (text[1] == '/' || text[1] == '\0') && home != NULL)
+		(void)snprintf(buf, size, "%s%s", home, text + 1);
+	else
+		(void)snprintf(buf, size, "%s", text);
+}
+
+/* the names a line could complete to: the files of the directory it names */
+static void
+pathcands(Widget *widget)
+{
+	char dirpart[PATH_MAX], dirpath[PATH_MAX], full[PATH_MAX * 2], name[PATH_MAX * 2];
+	const char *text = widget->mb.text, *slash, *base;
+	struct dirent *dp;
+	struct stat sb;
+	size_t baselen;
+	DIR *dir;
+
+	freecands(widget);
+	slash = strrchr(text, '/');
+	if (slash != NULL) {
+		(void)snprintf(dirpart, sizeof(dirpart), "%.*s", (int)(slash - text + 1), text);
+		base = slash + 1;
+	} else if (text[0] == '~' && text[1] == '\0') {
+		return;
+	} else {
+		dirpart[0] = '\0';
+		base = text;
+	}
+	expandtilde(dirpart[0] != '\0' ? dirpart : ".", dirpath, sizeof(dirpath));
+	if ((dir = opendir(dirpath)) == NULL)
+		return;
+	baselen = strlen(base);
+	while ((dp = readdir(dir)) != NULL) {
+		if (strcmp(dp->d_name, ".") == 0 || strcmp(dp->d_name, "..") == 0)
+			continue;
+		if (dp->d_name[0] == '.' && base[0] != '.')
+			continue;
+		if (strncmp(dp->d_name, base, baselen) != 0)
+			continue;
+		(void)snprintf(full, sizeof(full), "%s/%s", dirpath, dp->d_name);
+		(void)snprintf(name, sizeof(name), "%s%s%s", dirpart, dp->d_name,
+		               (stat(full, &sb) == 0 && S_ISDIR(sb.st_mode)) ? "/" : "");
+		addcand(widget, name, NULL);
+	}
+	closedir(dir);
+	qsort(widget->cand, (size_t)widget->ncand, sizeof(*widget->cand), candcmp);
+	for (int i = 0; i < widget->ncand; i++)
+		widget->candnote[i] = NULL;
+}
+
+/* the commands whose names hold what is written, with their keys */
+static void
+commandcands(Widget *widget)
+{
+	static char notes[MAXCAND][96];
+	const char *names[MAXCAND];
+	int i, n = 0;
+
+	freecands(widget);
+	for (i = 0; i < widget->npcmds && n < MAXCAND; i++)
+		names[n++] = widget->pcmds[i].name;
+	for (i = 0; i < (int)LEN(wcmds) && n < MAXCAND; i++)
+		names[n++] = wcmds[i].name;
+	for (i = 0; i < n; i++) {
+		if (strstr(names[i], widget->mb.text) == NULL)
+			continue;
+		keysof(widget, names[i], notes[widget->ncand], sizeof(notes[0]));
+		addcand(widget, names[i], notes[widget->ncand]);
+	}
+}
+
+static void
+updatecands(Widget *widget)
+{
+	switch (widget->mb.kind) {
+	case MB_TEXT:     pathcands(widget);    break;
+	case MB_COMMAND:
+	case MB_DESCRIBE: commandcands(widget); break;
+	default:          freecands(widget);    break;
+	}
+	widget->redraw = True;
+}
+
+static void
+mbset(Widget *widget, const char *text)
+{
+	(void)snprintf(widget->mb.text, sizeof(widget->mb.text), "%s", text);
+	widget->mb.len = (int)strlen(widget->mb.text);
+	widget->mb.caret = widget->mb.len;
+	widget->mb.mark = -1;
+}
+
+static void
+mbinsert(Widget *widget, const char *s, int n)
+{
+	if (widget->mb.len + n >= (int)sizeof(widget->mb.text))
+		return;
+	memmove(widget->mb.text + widget->mb.caret + n, widget->mb.text + widget->mb.caret,
+	        (size_t)(widget->mb.len - widget->mb.caret + 1));
+	memcpy(widget->mb.text + widget->mb.caret, s, (size_t)n);
+	widget->mb.len += n;
+	widget->mb.caret += n;
+	widget->mb.mark = -1;           /* an edit ends the region */
+}
+
+static void
+mbdelete(Widget *widget, int from, int to)
+{
+	if (from < 0)
+		from = 0;
+	if (to > widget->mb.len)
+		to = widget->mb.len;
+	if (from >= to)
+		return;
+	memmove(widget->mb.text + from, widget->mb.text + to, (size_t)(widget->mb.len - to + 1));
+	widget->mb.len -= to - from;
+	if (widget->mb.caret > to)
+		widget->mb.caret -= to - from;
+	else if (widget->mb.caret > from)
+		widget->mb.caret = from;
+	widget->mb.mark = -1;
+}
+
+/* the active region of the line: True and [*from, *to) when there is one */
+static Bool
+mbregion(Widget *widget, int *from, int *to)
+{
+	int m = widget->mb.mark;
+
+	if (m < 0 || m > widget->mb.len || m == widget->mb.caret)
+		return False;
+	*from = min(m, widget->mb.caret);
+	*to = max(m, widget->mb.caret);
+	return True;
+}
+
+/* keep [from, to) of the line for C-y */
+static void
+mbcopy(Widget *widget, int from, int to)
+{
+	if (from < 0)
+		from = 0;
+	if (to > widget->mb.len)
+		to = widget->mb.len;
+	if (from >= to)
+		return;
+	(void)snprintf(widget->mb.kill, sizeof(widget->mb.kill), "%.*s", to - from, widget->mb.text + from);
+}
+
+/* a kill: delete, and keep what went for C-y */
+static void
+mbkill(Widget *widget, int from, int to)
+{
+	mbcopy(widget, from, to);
+	mbdelete(widget, from, to);
+}
+
+static int
+mbprev(Widget *widget, int i)
+{
+	do
+		i--;
+	while (i > 0 && ((unsigned char)widget->mb.text[i] & 0xC0) == 0x80);
+	return max(i, 0);
+}
+
+static int
+mbnext(Widget *widget, int i)
+{
+	if (i >= widget->mb.len)
+		return widget->mb.len;
+	do
+		i++;
+	while (i < widget->mb.len && ((unsigned char)widget->mb.text[i] & 0xC0) == 0x80);
+	return i;
+}
+
+static Bool
+wordchar(char c)
+{
+	return isalnum((unsigned char)c) || ((unsigned char)c & 0x80);
+}
+
+static int
+mbwordend(Widget *widget, int i)
+{
+	while (i < widget->mb.len && !wordchar(widget->mb.text[i]))
+		i++;
+	while (i < widget->mb.len && wordchar(widget->mb.text[i]))
+		i++;
+	return i;
+}
+
+static int
+mbwordstart(Widget *widget, int i)
+{
+	while (i > 0 && !wordchar(widget->mb.text[i - 1]))
+		i--;
+	while (i > 0 && wordchar(widget->mb.text[i - 1]))
+		i--;
+	return i;
+}
+
+/* TAB: as much as every completion has in common, or the only one there is */
+static void
+mbcomplete(Widget *widget)
+{
+	size_t common;
+	int i;
+
+	if (widget->mb.moved && widget->mb.sel >= 0) {
+		mbset(widget, widget->cand[widget->mb.sel]);
+		updatecands(widget);
+		return;
+	}
+	if (widget->ncand == 0) {
+		widget_message(widget, WIDGET_INFO, "no match");
+		return;
+	}
+	common = strlen(widget->cand[0]);
+	for (i = 1; i < widget->ncand; i++) {
+		size_t k = 0;
+		while (k < common && widget->cand[i][k] == widget->cand[0][k])
+			k++;
+		common = k;
+	}
+	if (widget->mb.kind != MB_TEXT && widget->ncand > 1) {
+		/* commands match anywhere in their names: complete only a prefix */
+		if (strncmp(widget->cand[0], widget->mb.text, (size_t)widget->mb.len) != 0)
+			return;
+	}
+	if ((int)common > widget->mb.len || widget->ncand == 1) {
+		char buf[PATH_MAX];
+		(void)snprintf(buf, sizeof(buf), "%.*s", (int)(widget->ncand == 1 ? strlen(widget->cand[0]) : common),
+		               widget->cand[0]);
+		mbset(widget, buf);
+		updatecands(widget);
+	}
+}
+
+static void
+mbchoose(Widget *widget, int dir)
+{
+	if (widget->ncand == 0)
+		return;
+	if (widget->mb.sel < 0)
+		widget->mb.sel = dir > 0 ? 0 : widget->ncand - 1;
+	else
+		widget->mb.sel = (widget->mb.sel + dir + widget->ncand) % widget->ncand;
+	if (widget->mb.sel < widget->mb.first)
+		widget->mb.first = widget->mb.sel;
+	else if (widget->mb.sel >= widget->mb.first + SHOWCAND)
+		widget->mb.first = widget->mb.sel - SHOWCAND + 1;
+	widget->mb.moved = True;
+	widget->redraw = True;
+}
+
+static void
+mbpaste(Widget *widget, Time time)
+{
+	unsigned char *text = NULL;
+	ssize_t size;
+	int i;
+
+	if (XGetSelectionOwner(widget->display, XA_PRIMARY) == widget->window)
+		return;
+	size = ctrlsel_request(widget->display, time, XA_PRIMARY, atoms[UTF8_STRING], &text);
+	if (size <= 0) {
+		if (text != NULL)
+			XFree(text);
+		text = NULL;
+		size = ctrlsel_request(widget->display, time, XA_PRIMARY, XA_STRING, &text);
+	}
+	if (size > 0) {
+		for (i = 0; i < size; i++)
+			if (text[i] == '\n' || text[i] == '\t')
+				text[i] = ' ';
+		mbinsert(widget, (char *)text, (int)size);
+		updatecands(widget);
+	}
+	if (text != NULL)
+		XFree(text);
+}
+
+/* what a key writes, in UTF-8; 0 bytes for a key that writes nothing */
+static int
+keytext(Widget *widget, XKeyEvent *ev, char *buf, int size)
+{
+	KeySym ks;
+	Status status;
+	int n;
+
+	if (widget->xic != NULL) {
+		n = Xutf8LookupString(widget->xic, ev, buf, size - 1, &ks, &status);
+		if (status != XLookupChars && status != XLookupBoth)
+			n = 0;
+	} else {
+		n = XLookupString(ev, buf, size - 1, &ks, NULL);
+	}
+	if (n < 0)
+		n = 0;
+	buf[n] = '\0';
+	if (n == 1 && ((unsigned char)buf[0] < ' ' || buf[0] == 0x7F))
+		return 0;
+	return n;
+}
+
+enum { MB_PENDING, MB_ACCEPT, MB_CANCEL };
+
+/* a key in the minibuffer, which has the keys of a line of emacs */
+static int
+mbkey(Widget *widget, XKeyEvent *ev)
+{
+	char name[64], buf[64];
+	int n, rfrom, rto;
+
+	if (!keyname(widget, ev, name, sizeof(name)))
+		return MB_PENDING;
+	widget->redraw = True;
+	if (widget->mb.kind == MB_YESNO) {
+		if (strcmp(name, "y") == 0 || strcmp(name, "Y") == 0)
+			return MB_ACCEPT;
+		if (strcmp(name, "n") == 0 || strcmp(name, "N") == 0 ||
+		    strcmp(name, "C-g") == 0 || strcmp(name, "ESC") == 0)
+			return MB_CANCEL;
+		/* the list of what is asked about scrolls, a line or a page */
+		if (widget->ncand > SHOWCAND) {
+			int last = widget->ncand - SHOWCAND, step = 0;
+
+			if (!strcmp(name, "C-n") || !strcmp(name, "<down>"))
+				step = 1;
+			else if (!strcmp(name, "C-p") || !strcmp(name, "<up>"))
+				step = -1;
+			else if (!strcmp(name, "C-v") || !strcmp(name, "<next>") || !strcmp(name, "SPC"))
+				step = SHOWCAND - 1;
+			else if (!strcmp(name, "M-v") || !strcmp(name, "<prior>") || !strcmp(name, "DEL"))
+				step = -(SHOWCAND - 1);
+			if (step != 0) {
+				widget->mb.first = max(0, min(last, widget->mb.first + step));
+				return MB_PENDING;
+			}
+		}
+		widget_message(widget, WIDGET_WARN, "please answer y or n");
+		return MB_PENDING;
+	}
+	if (!strcmp(name, "C-g") || !strcmp(name, "ESC")) {
+		/* the first C-g drops an active mark, the next one leaves */
+		if (widget->mb.mark >= 0 && widget->mb.kind != MB_ISEARCH) {
+			widget->mb.mark = -1;
+			return MB_PENDING;
+		}
+		return MB_CANCEL;
+	}
+	if (!strcmp(name, "C-SPC") || !strcmp(name, "C-@")) {
+		widget->mb.mark = widget->mb.caret;
+		return MB_PENDING;
+	}
+	if (!strcmp(name, "RET"))
+		return MB_ACCEPT;
+	if (!strcmp(name, "TAB")) {
+		mbcomplete(widget);
+		return MB_PENDING;
+	}
+	if (!strcmp(name, "C-n") || !strcmp(name, "<down>") || !strcmp(name, "M-n")) {
+		mbchoose(widget, +1);
+		return MB_PENDING;
+	}
+	if (!strcmp(name, "C-p") || !strcmp(name, "<up>") || !strcmp(name, "M-p") || !strcmp(name, "<backtab>")) {
+		mbchoose(widget, -1);
+		return MB_PENDING;
+	}
+	if (!strcmp(name, "C-a") || !strcmp(name, "<home>"))
+		widget->mb.caret = 0;
+	else if (!strcmp(name, "C-e") || !strcmp(name, "<end>"))
+		widget->mb.caret = widget->mb.len;
+	else if (!strcmp(name, "C-f") || !strcmp(name, "<right>"))
+		widget->mb.caret = mbnext(widget, widget->mb.caret);
+	else if (!strcmp(name, "C-b") || !strcmp(name, "<left>"))
+		widget->mb.caret = mbprev(widget, widget->mb.caret);
+	else if (!strcmp(name, "M-f") || !strcmp(name, "C-<right>"))
+		widget->mb.caret = mbwordend(widget, widget->mb.caret);
+	else if (!strcmp(name, "M-b") || !strcmp(name, "C-<left>"))
+		widget->mb.caret = mbwordstart(widget, widget->mb.caret);
+	else if ((!strcmp(name, "DEL") || !strcmp(name, "C-d") || !strcmp(name, "<delete>")) &&
+	         mbregion(widget, &rfrom, &rto))
+		mbdelete(widget, rfrom, rto);           /* delete-active-region */
+	else if (!strcmp(name, "C-w") && mbregion(widget, &rfrom, &rto))
+		mbkill(widget, rfrom, rto);
+	else if (!strcmp(name, "M-w")) {
+		if (mbregion(widget, &rfrom, &rto))
+			mbcopy(widget, rfrom, rto);
+		widget->mb.mark = -1;
+		return MB_PENDING;
+	}
+	else if (!strcmp(name, "DEL"))
+		mbdelete(widget, mbprev(widget, widget->mb.caret), widget->mb.caret);
+	else if (!strcmp(name, "C-d") || !strcmp(name, "<delete>"))
+		mbdelete(widget, widget->mb.caret, mbnext(widget, widget->mb.caret));
+	else if (!strcmp(name, "M-DEL") || !strcmp(name, "C-DEL") || !strcmp(name, "C-w"))
+		mbkill(widget, mbwordstart(widget, widget->mb.caret), widget->mb.caret);
+	else if (!strcmp(name, "M-d"))
+		mbkill(widget, widget->mb.caret, mbwordend(widget, widget->mb.caret));
+	else if (!strcmp(name, "C-k"))
+		mbkill(widget, widget->mb.caret, widget->mb.len);
+	else if (!strcmp(name, "C-u"))
+		mbkill(widget, 0, widget->mb.caret);
+	else if (!strcmp(name, "C-y") && widget->mb.kill[0] != '\0')
+		mbinsert(widget, widget->mb.kill, (int)strlen(widget->mb.kill));
+	else if (!strcmp(name, "C-y"))
+		mbpaste(widget, ev->time);
+	else if (!(ev->state & (ControlMask | Mod1Mask | Mod4Mask)) &&
+	         (n = keytext(widget, ev, buf, sizeof(buf))) > 0)
+		mbinsert(widget, buf, n);
+	else
+		return MB_PENDING;
+	/* the line changed, or the caret moved: what it completes to may have */
+	if (strcmp(name, "C-a") && strcmp(name, "C-e") && strcmp(name, "C-f") && strcmp(name, "C-b") &&
+	    strcmp(name, "<home>") && strcmp(name, "<end>") && strcmp(name, "<left>") && strcmp(name, "<right>"))
+		updatecands(widget);
+	return MB_PENDING;
+}
+
+/*
+ * Ask for a line in the minibuffer and wait for it.  The window goes on being
+ * redrawn, moved and resized meanwhile; a click on the icons gives up, a click
+ * of the middle button on the bar writes the selection of the desktop.
+ */
+static int
+mbread(Widget *widget, int kind, const char *label, const char *initial, char **out)
+{
+	XEvent ev;
+	int status = WIDGET_CANCELED, r;
+
+	if (out != NULL)
+		*out = NULL;
+	if (widget->mb.open)
+		return WIDGET_CANCELED;
+	widget->mb.open = True;
+	widget->mb.kind = kind;
+	widget->mb.failing = False;
+	(void)snprintf(widget->mb.label, sizeof(widget->mb.label), "%s", label);
+	mbset(widget, initial != NULL ? initial : "");
+	widget->ncand = 0;
+	freecands(widget);
+	if (kind == MB_COMMAND || kind == MB_DESCRIBE)
+		updatecands(widget);
+	if (kind == MB_YESNO && widget->asklist != NULL) {
+		/* rows to read, not to choose: nothing is selected */
+		for (int i = 0; i < widget->nasklist; i++)
+			addcand(widget, widget->asklist[i], NULL);
+		widget->mb.sel = -1;
+		widget->mb.first = 0;
+	}
+	widget->pending[0] = '\0';
+	widget->redraw = True;
+	for (;;) {
+		switch (nextevent(widget, &ev, 0)) {
+		case CloseNotify:
+			status = WIDGET_CLOSED;
+			goto done;
+		case KeyPress:
+			if (ev.xkey.window != widget->window)
+				break;
+			r = mbkey(widget, &ev.xkey);
+			if (r == MB_ACCEPT) {
+				status = WIDGET_ANSWERED;
+				goto done;
+			}
+			if (r == MB_CANCEL)
+				goto done;
+			break;
+		case ButtonPress:
+			if (ev.xbutton.window != widget->window)
+				break;
+			if (ev.xbutton.y >= widget->winh - widget->barh) {
+				if (ev.xbutton.button == Button2)
+					mbpaste(widget, ev.xbutton.time);
+				widget->redraw = True;
+				break;
+			}
+			goto done;
 		default:
 			break;
 		}
 	}
-	switch (ksym) {
-	case XK_Escape:
-		if (widget->sel == NULL)
-			break;
-		unselectitems(widget);
-		break;
-	case XK_Return:
-		if (widget->highlight == -1)
-			break;
-		selitems[0] = widget->highlight;
-		*nitems = 1;
-		return WIDGET_OPEN;
-	case XK_Menu:
-		*nitems = fillselitems(widget, selitems);
-		return WIDGET_CONTEXT;
-	case XK_space:
-		if (widget->highlight != -1) {
-			selectitem(
-				widget,
-				widget->highlight,
-				widget->issel[widget->highlight] == NULL,
-				False
-			);
-		}
-		highlight(widget, widget->highlight + 1);
-		break;
-	case XK_Prior:
-	case XK_Next:
-		/* scroll half page up or down */
-		if (scroll(widget, (ksym == XK_Prior ? -1 : 1) * widget->h/2)) {
-			index = widget->row * widget->ncols;
-			if (widget->ydiff != 0 && index + 1 < widget->nitems)
-				index += widget->ncols;
-			highlight(widget, index);
-		}
-		break;
-	case XK_Home:
-	case XK_End:
-	case XK_Up:
-	case XK_Down:
-	case XK_Left:
-	case XK_Right:
-hjkl:
-		redrawall = True;
-		if (ksym == XK_Home) {
-			index = 0;
-			widget->ydiff = 0;
-			setrow(widget, 0);
-			goto draw;
-		}
-		if (ksym == XK_End) {
-			index = widget->nitems - 1;
-			widget->ydiff = 0;
-			setrow(widget, widget->nscreens - 1);
-			goto draw;
-		}
-		if (widget->highlight == -1) {
-			widget->highlight = 0;
-			setrow(widget, 0);
-		}
-		if (ksym == XK_Up || ksym == XK_k) {
-			index = widget->highlight - widget->ncols;
-		} else if (ksym == XK_Down || ksym == XK_j) {
-			if (widget->highlight / widget->ncols >= widget->nitems / widget->ncols)
-				break;
-			index = min(widget->nitems - 1, widget->highlight + widget->ncols);
-		} else if (ksym == XK_Left || ksym == XK_h) {
-			index = widget->highlight - 1;
-		} else {
-			index = widget->highlight + 1;
-		}
-		if (index == widget->highlight || index < 0 || index >= widget->nitems)
-			break;
-		row[0] = widget->highlight / widget->ncols;
-		row[1] = index / widget->ncols;
-		newrow = widget->row;
-		for (i = 0; i < 2; i++) {
-			int nrows_in_window = widget->h / widget->itemh;
+done:
+	if (status == WIDGET_ANSWERED && out != NULL) {
+		if (widget->mb.moved && widget->mb.sel >= 0 && widget->mb.sel < widget->ncand)
+			*out = estrdup(widget->cand[widget->mb.sel]);
+		else if ((kind == MB_COMMAND || kind == MB_DESCRIBE) && widget->ncand >= 1 &&
+		         wcmd(widget->mb.text) == NULL && pcmd(widget, widget->mb.text) == NULL)
+			*out = estrdup(widget->cand[0]);
+		else
+			*out = estrdup(widget->mb.text);
+	}
+	freecands(widget);
+	if (kind == MB_YESNO)
+		widget->message[0] = '\0';
+	widget->mb.open = False;
+	widget->redraw = True;
+	if (status != WIDGET_CLOSED)
+		commitdraw(widget);
+	return status;
+}
 
-			/*
-			 * Try to make both previously highlighted item
-			 * and new highlighted item visible.
-			 */
-			if (row[i] < newrow) {
-				newrow = row[i];
-			} else if (row[i] >= newrow + nrows_in_window) {
-				newrow = row[i] - nrows_in_window + 1;
+static WidgetEvent
+c_mx(Widget *w, int *s, int *n, char **t)
+{
+	char *name;
+	WidgetEvent ev;
+
+	if (mbread(w, MB_COMMAND, "M-x", "", &name) != WIDGET_ANSWERED)
+		return WIDGET_NONE;
+	if (name[0] == '\0') {
+		free(name);
+		return WIDGET_NONE;
+	}
+	/* the name lives in a table, not in what was typed */
+	if (wcmd(name) != NULL) {
+		ev = runcommand(w, wcmd(name)->name, s, n, t);
+	} else if (pcmd(w, name) != NULL) {
+		ev = runcommand(w, pcmd(w, name)->name, s, n, t);
+	} else {
+		widget_message(w, WIDGET_FAIL, "%s is no command", name);
+		ev = WIDGET_NONE;
+	}
+	free(name);
+	return ev;
+}
+
+static WidgetEvent
+c_describefn(Widget *w, int *s, int *n, char **t)
+{
+	char *name, keys[160];
+	const char *doc;
+
+	(void)s; (void)n; (void)t;
+	if (mbread(w, MB_DESCRIBE, "describe function", "", &name) != WIDGET_ANSWERED)
+		return WIDGET_NONE;
+	if ((doc = cmddoc(w, name)) == NULL) {
+		widget_message(w, WIDGET_FAIL, "%s is no command", name);
+	} else {
+		keysof(w, name, keys, sizeof(keys));
+		widget_message(w, WIDGET_NOTICE, "%s (%s): %s", name, keys[0] ? keys : "M-x only", doc);
+	}
+	free(name);
+	return WIDGET_NONE;
+}
+
+int
+widget_prompt(Widget *widget, const char *label, const char *initial, char **text)
+{
+	return mbread(widget, MB_TEXT, label, initial, text);
+}
+
+int
+widget_yesno(Widget *widget, const char *question)
+{
+	return mbread(widget, MB_YESNO, question, "", NULL);
+}
+
+int
+widget_yesnolist(Widget *widget, const char *question, const char *const *names, int nnames)
+{
+	int answer;
+
+	widget->asklist = names;
+	widget->nasklist = nnames;
+	answer = mbread(widget, MB_YESNO, question, "", NULL);
+	widget->asklist = NULL;
+	widget->nasklist = 0;
+	return answer;
+}
+
+/* ---------------------------------------------------------- isearch */
+
+/* the next item, from `from` on in `dir`, whose name holds `s`; -1 for none */
+static int
+isearchfind(Widget *widget, const char *s, int from, int dir)
+{
+	int i, k;
+
+	if (widget->nitems <= 0)
+		return -1;
+	for (k = 0; k < widget->nitems; k++) {
+		i = ((from + dir * k) % widget->nitems + widget->nitems) % widget->nitems;
+		if (i == 0)
+			continue;       /* the parent directory has no name to find */
+		if (strcasestr(widget->items[i].name, s) != NULL)
+			return i;
+	}
+	return -1;
+}
+
+static WidgetEvent
+isearch(Widget *widget, int dir, int *selitems, int *nitems, char **text)
+{
+	XEvent ev;
+	char name[64], buf[64];
+	int orig = widget->highlight, found, n;
+
+	if (widget->mb.open)
+		return WIDGET_NONE;
+	widget->mark = -1;
+	widget->mb.open = True;
+	widget->mb.kind = MB_ISEARCH;
+	widget->mb.failing = False;
+	freecands(widget);
+	mbset(widget, "");
+	for (;;) {
+		(void)snprintf(widget->mb.label, sizeof(widget->mb.label), "%sI-search%s",
+		               widget->mb.failing ? "failing " : "", dir < 0 ? " backward" : "");
+		widget->redraw = True;
+		switch (nextevent(widget, &ev, 0)) {
+		case CloseNotify:
+			widget->mb.open = False;
+			return WIDGET_CLOSE;
+		case ButtonPress:
+			goto done;
+		case KeyPress:
+			if (ev.xkey.window != widget->window)
+				continue;
+			if (!keyname(widget, &ev.xkey, name, sizeof(name)))
+				continue;
+			if (!strcmp(name, "C-g")) {
+				moveto(widget, orig < 0 ? 0 : orig, False);
+				goto done;
+			}
+			if (!strcmp(name, "RET") || !strcmp(name, "ESC"))
+				goto done;
+			if (!strcmp(name, "C-s") || !strcmp(name, "C-r")) {
+				dir = name[2] == 's' ? +1 : -1;
+				if (widget->mb.len == 0)
+					continue;
+				found = isearchfind(widget, widget->mb.text, hl(widget) + dir, dir);
+			} else if (!strcmp(name, "DEL")) {
+				mbdelete(widget, mbprev(widget, widget->mb.len), widget->mb.len);
+				found = widget->mb.len > 0 ? isearchfind(widget, widget->mb.text, orig < 1 ? 1 : orig, dir)
+				                           : (orig < 0 ? 0 : orig);
+			} else if (!(ev.xkey.state & (ControlMask | Mod1Mask | Mod4Mask)) &&
+			           (n = keytext(widget, &ev.xkey, buf, sizeof(buf))) > 0) {
+				widget->mb.caret = widget->mb.len;
+				mbinsert(widget, buf, n);
+				found = isearchfind(widget, widget->mb.text, hl(widget) < 1 ? 1 : hl(widget), dir);
+			} else {
+				/* any other key ends the search and does what it does */
+				widget->mb.open = False;
+				widget->redraw = True;
+				return keypress(widget, &ev.xkey, selitems, nitems, text);
+			}
+			widget->mb.failing = found < 0;
+			if (found >= 0)
+				moveto(widget, found, False);
+			continue;
+		default:
+			continue;
+		}
+	}
+done:
+	widget->mb.open = False;
+	widget->redraw = True;
+	return WIDGET_NONE;
+}
+
+static WidgetEvent
+c_isearch(Widget *w, int *s, int *n, char **t)
+{
+	return isearch(w, +1, s, n, t);
+}
+
+static WidgetEvent
+c_isearchback(Widget *w, int *s, int *n, char **t)
+{
+	return isearch(w, -1, s, n, t);
+}
+
+/* ---------------------------------------------------------- the help pane */
+
+/*
+ * Break s into lines no wider than w, after one of the characters of `breaks`
+ * (", " in a list of keys, "-" in a command name); a piece wider than w on its
+ * own is broken between two characters.  Never cuts anything off: returns the
+ * number of lines written into lines[], at most nmax, each at most HELPLINE.
+ */
+#define HELPLINE 160
+static int
+wraphelp(Widget *widget, const char *s, const char *breaks, int w, char lines[][HELPLINE], int nmax)
+{
+	int n = 0;
+
+	while (*s != '\0' && n < nmax) {
+		int len = (int)strlen(s), fit = 0, brk = 0, i;
+
+		/* the longest prefix that fits, and the last break inside it */
+		for (i = 1; i <= len; i++) {
+			if (((unsigned char)s[i] & 0xC0) == 0x80)
+				continue;
+			if (i >= HELPLINE || textwidth(widget, s, i) > w)
+				break;
+			fit = i;
+			if (i < len && strchr(breaks, s[i - 1]) != NULL)
+				brk = i;
+		}
+		if (fit == 0) {          /* not even one character: take it anyway */
+			fit = 1;
+			while (((unsigned char)s[fit] & 0xC0) == 0x80)
+				fit++;
+		} else if (fit < len && brk > 0) {
+			fit = brk;
+		}
+		(void)snprintf(lines[n++], HELPLINE, "%.*s", fit, s);
+		s += fit;
+		while (*s == ' ')
+			s++;
+	}
+	return n;
+}
+
+static void
+drawhelp(Widget *widget)
+{
+	static const char *groups[] = { "move", "select", "files", "window", "help" };
+	char keys[160];
+	char kl[6][HELPLINE], nl[4][HELPLINE];
+	int x0, y, rh = ROWH(widget), lw = widget->linewidth, bottom, row, keyw, namew, g, i, j, k, nk, nn;
+	int pane, namemax, columns, kw;
+	const char *name, *group;
+	XRenderColor grid = palcolors[PAL_GRID];
+
+	if (!widget->help || widget->helpw <= 0)
+		return;
+	x0 = widget->winw - widget->helpw;
+	bottom = widget->winh - widget->barh;
+	canvasclear(widget, x0, widget->top, widget->helpw, bottom - widget->top);
+	canvasfill(widget, &grid, x0, widget->top, lw, bottom - widget->top);
+	x0 += lw + widget->pad;
+	/*
+	 * The key column is as wide as the longest list of keys, up to half the
+	 * pane; a longer list, or a name too long for the rest, goes on in
+	 * lines of its own rather than being cut.
+	 */
+	keyw = 0;
+	for (j = 0; j < 2; j++) {
+		int nc = j == 0 ? widget->npcmds : (int)LEN(wcmds);
+		for (i = 0; i < nc; i++) {
+			keysof(widget, j == 0 ? widget->pcmds[i].name : wcmds[i].name, keys, sizeof(keys));
+			keyw = max(keyw, textwidth(widget, keys[0] ? keys : "M-x", -1));
+		}
+	}
+	/*
+	 * Two columns, keys and names, when the pane holds the longest of both
+	 * side by side.  Else a list like the one of M-x: the name at the left
+	 * and its keys at the right of the same line when they fit beside it,
+	 * on the lines under it when they do not; nothing is ever cut off.
+	 */
+	pane = widget->winw - x0 - widget->pad;
+	namemax = 0;
+	for (j = 0; j < 2; j++) {
+		int nc = j == 0 ? widget->npcmds : (int)LEN(wcmds);
+		for (i = 0; i < nc; i++)
+			namemax = max(namemax, textwidth(widget, j == 0 ? widget->pcmds[i].name : wcmds[i].name, -1));
+	}
+	columns = keyw + 2 * widget->pad + namemax <= pane;
+	namew = pane - keyw - 2 * widget->pad;
+	y = widget->top + widget->pad - widget->helpscroll * rh;
+	row = 0;
+
+#define HELPROW(code) do { \
+		if (y >= widget->top && y + rh <= bottom) { code; } \
+		y += rh; row++; \
+	} while (0)
+
+	{
+		static const char *hints[] = { "F1 closes", "C-h k a key", "C-h f a command", "M-x any command" };
+		int indent = x0 + textwidth(widget, "help   ", -1), hx, hw, k;
+		int room = widget->winw - widget->pad;
+
+		/*
+		 * The hints after the heading, on as many lines as they need; a hint
+		 * that does not fit beside the heading starts at the left edge, and
+		 * one wider than the pane is broken, never cut off.
+		 */
+		HELPROW(canvastext(widget, PICT_ACCENT(widget), x0, y, widget->helpw, "help", False));
+		y -= rh; row--;
+		hx = indent;
+		for (k = 0; k < (int)LEN(hints); k++) {
+			char hl[3][HELPLINE];
+			int nh, m;
+
+			hw = textwidth(widget, hints[k], -1);
+			if (hx + hw > room && hx > indent) {
+				y += rh; row++;
+				hx = indent;
+			}
+			if (hx + hw > room)
+				hx = x0;
+			nh = wraphelp(widget, hints[k], " ", room - hx, hl, LEN(hl));
+			for (m = 0; m < nh; m++) {
+				if (m > 0) {
+					y += rh; row++;
+				}
+				if (y >= widget->top && y + rh <= bottom)
+					canvastext(widget, widget->palette[PAL_DIM], hx, y, room - hx, hl[m], False);
+			}
+			hx += textwidth(widget, hl[nh - 1], -1) + textwidth(widget, "   ", -1);
+			if (nh > 1)
+				hx = room;       /* a broken hint ends its line */
+		}
+		y += rh; row++;
+	}
+	for (g = 0; g < (int)LEN(groups); g++) {
+		HELPROW((void)0);
+		HELPROW({
+			int tw = canvastext(widget, widget->palette[PAL_DIM], x0, y, widget->helpw, groups[g], False);
+			canvasfill(widget, &grid, x0 + tw + widget->pad, y + widget->fonth / 2,
+			           widget->winw - (x0 + tw + 2 * widget->pad), lw);
+		});
+		for (j = 0; j < 2; j++) {
+			int nc = j == 0 ? widget->npcmds : (int)LEN(wcmds);
+			for (i = 0; i < nc; i++) {
+				name = j == 0 ? widget->pcmds[i].name : wcmds[i].name;
+				group = j == 0 ? "files" : wcmds[i].group;
+				if (strcmp(group, groups[g]) != 0)
+					continue;
+				keysof(widget, name, keys, sizeof(keys));
+				if (!keys[0])
+					(void)snprintf(keys, sizeof(keys), "M-x");
+				if (columns) {
+					HELPROW({
+						canvastext(widget, PICT_ACCENT(widget), x0, y, keyw, keys, False);
+						canvastext(widget, widget->palette[PAL_TEXT], x0 + keyw + 2 * widget->pad,
+						           y, namew, name, False);
+					});
+					continue;
+				}
+				nn = wraphelp(widget, name, "-", pane, nl, LEN(nl));
+				kw = textwidth(widget, keys, -1);
+				if (textwidth(widget, nl[nn - 1], -1) + 2 * widget->pad + kw <= pane) {
+					/* the keys at the right of the (last line of the) name */
+					nk = 0;
+				} else {
+					nk = wraphelp(widget, keys, ",", pane - 2 * widget->pad, kl, LEN(kl));
+				}
+				for (k = 0; k < nn + nk; k++) {
+					HELPROW({
+						if (k < nn)
+							canvastext(widget, widget->palette[PAL_TEXT], x0, y, pane, nl[k], False);
+						if (k == nn - 1 && nk == 0)
+							canvastext(widget, PICT_ACCENT(widget), x0 + pane - kw, y, kw, keys, False);
+						if (k >= nn) {
+							int w = textwidth(widget, kl[k - nn], -1);
+							canvastext(widget, PICT_ACCENT(widget), x0 + pane - w, y, w, kl[k - nn], False);
+						}
+					});
+				}
 			}
 		}
-		if (widget->row != newrow) {
-			widget->ydiff = 0;
-			setrow(widget, newrow);
-			redrawall = True;
-		} else if (widget->row == index / widget->ncols) {
-			widget->ydiff = 0;
-			widget->redraw = True;
-		}
-draw:
-		previtem = widget->highlight;
-		highlight(widget, index);
-		if (xev->state & ShiftMask)
-			selectitems(widget, index, previtem);
-		else if (xev->state & ControlMask)
-			selectitem(widget, index, True, 0);
-		if (redrawall)
-			drawitems(widget);
-		break;
-	default:
-		/*
-		 * Check if the key symbol is a printable ASCII symbol.
-		 * If they are, fallthrough if they are modified by
-		 * Control.
-		 *
-		 * We're using some implementational knowledge here.
-		 *
-		 * The range of ASCII printable characters goes from
-		 * 0x20 (space) to 0x7E (tilde).  Keysyms for ASCII
-		 * symbols are thankfully encoded the same as their
-		 * ASCII counterparts!
-		 *
-		 * That is, XK_A == 'A' == 0x41.
-		 */
-		if (ksym < XK_space || ksym > XK_asciitilde)
-			break;
-		if (!FLAG(xev->state, ControlMask)) {
-			if (ksym == XK_h || ksym == XK_j || ksym == XK_k || ksym == XK_l)
-				goto hjkl;
-			break;
-		}
-		/* FALLTHROUGH */
-	case XK_F1: case XK_F2: case XK_F3: case XK_F4: case XK_F5: case XK_F6:
-	case XK_F7: case XK_F8: case XK_F9: case XK_F10: case XK_F11: case XK_F12:
-	case XK_F13: case XK_Delete: case XK_BackSpace: case XK_Tab:
-		/*
-		 * User pressed either Control + ASCII Key, an F-key,
-		 * Delete, Backspace or Tab.  We inform the calling
-		 * module that such key is pressed for it to process
-		 * it however wants.
-		 */
-		kstr = XKeysymToString(ksym);
-		(void)snprintf(widget->ksymbuf, sizeof(widget->ksymbuf), "^%s", kstr);
-		*text = widget->ksymbuf;
-		*nitems = 0;
-		if (widget->sel != NULL)
-			*nitems = fillselitems(widget, selitems);
-		else if ((xev->state & ShiftMask) && widget->highlight > 0)
-			selitems[(*nitems)++] = widget->highlight;
-		return WIDGET_KEYPRESS;
 	}
-	return WIDGET_NONE;
+#undef HELPROW
+	/* nothing to scroll past the end */
+	if (y < widget->top + widget->pad && widget->helpscroll > 0)
+		widget->helpscroll = max(row - 1, 0);
 }
 
 static void
@@ -3709,6 +5525,10 @@ filter_event(Widget *widget, XEvent *ev)
 	case FocusIn:
 		if (ev->xfocus.window != widget->window)
 			break;
+		widget->focused = True;
+		widget->redraw = True;
+		if (widget->xic != NULL)
+			XSetICFocus(widget->xic);
 		embed_focus(widget, CurrentTime);
 		break;
 	case FocusOut:
@@ -3716,6 +5536,10 @@ filter_event(Widget *widget, XEvent *ev)
 			break;
 		if (ev->xfocus.detail == NotifyInferior)
 			break;
+		widget->focused = False;
+		widget->redraw = True;
+		if (widget->xic != NULL)
+			XUnsetICFocus(widget->xic);
 		embed_unfocus(widget, CurrentTime);
 		break;
 	case MapNotify:
@@ -3749,8 +5573,6 @@ close:
 	case ConfigureNotify:
 		if (ev->xconfigure.window != widget->window)
 			break;
-		if (widget->prompt != NULL)
-			ctrlprompt_resize(widget->prompt, ev->xconfigure.width);
 		if (calcsize(widget, ev->xconfigure.width, ev->xconfigure.height)) {
 			if (widget->highlight < 0) {
 				setrow(widget, 0);
@@ -4176,9 +5998,9 @@ dnd_event_handler(XEvent *event, void *arg)
 		index = 0;
 	highlight(widget, index);
 	if (lasttime + SCROLL_TIME <= event->xmotion.time) {
-		if (y < widget->scrollstep)
+		if (y < widget->top + widget->scrollstep)
 			scroll(widget, -widget->scrollstep);
-		else if (y >= widget->h - widget->scrollstep)
+		else if (y >= widget->top + widget->h - widget->scrollstep)
 			scroll(widget, +widget->scrollstep);
 		lasttime = event->xmotion.time;
 	}
@@ -4207,6 +6029,9 @@ nextevent(Widget *widget, XEvent *ev, int timeout)
 			if (poll(&pfd, 1, timeout?timeout:-1) <= 0)
 				continue;
 		(void)XNextEvent(widget->display, ev);
+		/* the input method may take a key to compose a letter */
+		if (widget->xic != NULL && XFilterEvent(ev, None))
+			continue;
 		if (!filter_event(widget, ev))
 			return ev->type;
 	}
@@ -4307,9 +6132,9 @@ selmode(Widget *widget, int shift, int clickx, int clicky)
 	case CloseNotify:
 		return WIDGET_CLOSE;
 	case TimeoutNotify:
-		if (y >= 0 && y < widget->h)
+		if (y >= widget->top && y < widget->top + widget->h)
 			continue;
-		if (scroll(widget, (y > 0 ? +1 : -1) * widget->scrollersize))
+		if (scroll(widget, (y > widget->top ? +1 : -1) * widget->scrollersize))
 			goto motion;
 		continue;
 	case ButtonPress:
@@ -4416,12 +6241,18 @@ mainmode(Widget *widget, int *selitems, int *nitems, char **text)
 	WidgetEvent event;
 	struct ctrldnd_drop drop;
 
-	for (;;) switch (nextevent(widget, &ev, widget->springloaded ? SPRING_TICK : 0)) {
+	for (;;) switch (nextevent(widget, &ev, widget->springloaded ? SPRING_TICK
+	                                     : messageshown(widget) ? max(messageleft(widget), 50) : 0)) {
 	case CloseNotify:
 		return WIDGET_CLOSE;
 	case TimeoutNotify:
 		if (widget->springloaded && springcheck(widget))
 			return WIDGET_CLOSE;
+		if (widget->message[0] != '\0' && !messageshown(widget)) {
+			/* the message has been read: the echo area says what it said before */
+			widget->message[0] = '\0';
+			widget->redraw = True;
+		}
 		continue;
 	case PropertyNotify:
 		if (widget->gototext != NULL) {
@@ -4448,6 +6279,9 @@ mainmode(Widget *widget, int *selitems, int *nitems, char **text)
 			continue;
 		if (ev.xbutton.button == Button1) {
 			clicki = mouse1click(widget, &ev.xbutton);
+		} else if ((ev.xbutton.button == Button4 || ev.xbutton.button == Button5)
+		           && widget->help && ev.xbutton.x >= widget->winw - widget->helpw) {
+			helpscrollby(widget, ev.xbutton.button == Button4 ? -3 : +3);
 		} else if (ev.xbutton.button == Button4 || ev.xbutton.button == Button5) {
 			scroll(widget, (ev.xbutton.button == Button4 ? -widget->scrollstep : +widget->scrollstep));
 			widget->redraw = True;
@@ -4802,6 +6636,17 @@ initwindow(Widget *widget, struct Options *options)
 	if (setenv("WINDOWID", buf, True) == RETURN_FAILURE)
 		warn("setenv");
 	ctrldnd_announce(widget->display, widget->window);
+	/* what is typed in the minibuffer goes through the input method */
+	(void)XSetLocaleModifiers("");
+	if ((widget->xim = XOpenIM(widget->display, NULL, NULL, NULL)) != NULL) {
+		widget->xic = XCreateIC(
+			widget->xim,
+			XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
+			XNClientWindow, widget->window,
+			XNFocusWindow, widget->window,
+			NULL
+		);
+	}
 	return RETURN_SUCCESS;
 }
 
@@ -4849,6 +6694,8 @@ inittheme(Widget *widget, struct Options *options)
 			);
 		}
 	}
+	for (i = 0; i < PAL_LAST; i++)
+		widget->palette[i] = XRenderCreateSolidFill(widget->display, &palcolors[i]);
 	/*
 	 * The colours we stored before the window existed are drawn now that their
 	 * pictures do, and the resources may name colours we did not have then.
@@ -4956,6 +6803,11 @@ widget_free(Widget *widget)
 	if (widget == NULL)
 		return;
 	cleanwidget(widget);
+	for (i = 0; i < PAL_LAST; i++)
+		if (widget->palette[i] != None)
+			XRenderFreePicture(widget->display, widget->palette[i]);
+	if (widget->xic != NULL)
+		XDestroyIC(widget->xic);
 	if (widget->xim != NULL)
 		XCloseIM(widget->xim);
 	for (i = 0; i < widget->nicons; i++)
@@ -5064,7 +6916,7 @@ widget_create(const char *class, const char *name, int argc, char *argv[], const
 		 */
 		.colors[SELECT_NOT][COLOR_BG].chans = COLOR(00,00,00),
 		.colors[SELECT_NOT][COLOR_FG].chans = COLOR(FF,FF,FF),
-		.colors[SELECT_NOT][COLOR_ACCENT].chans = COLOR(FF,FF,66),
+		.colors[SELECT_NOT][COLOR_ACCENT].chans = COLOR(66,CC,FF),
 		.colors[SELECT_YES][COLOR_BG].chans = COLOR(66,CC,FF),
 		.colors[SELECT_YES][COLOR_FG].chans = COLOR(FF,FF,FF),
 		.tints[TINT_ICON]  = COLOR(66,FF,FF),
@@ -5072,10 +6924,11 @@ widget_create(const char *class, const char *name, int argc, char *argv[], const
 		.tints[TINT_EXEC]  = COLOR(66,FF,66),
 		.tints[TINT_MEDIA] = COLOR(CC,66,FF),
 		.tints[TINT_ALERT] = COLOR(FF,66,66),
-		.tints[TINT_SCIENCE] = COLOR(FF,AA,33),
-		.facesize = 10.0 * UI_SCALE,
-		.labelsize = 8.0 * UI_SCALE,     /* a caption, not a headline */
-		.status_enable = True,
+		.tints[TINT_SCIENCE] = COLOR(FF,FF,66),
+		.facesize = FONT_SIZE,
+		.labelsize = FONT_SIZE,          /* the icon font of fvwm: mono 8 */
+		.mark = -1,
+		.mb.sel = -1,
 		.spatial_browse = True,
 		.opacity = 0xFFFF,
 		.lock = PTHREAD_MUTEX_INITIALIZER,
@@ -5342,6 +7195,12 @@ widget_wait(Widget *widget)
 	XEvent ev;
 
 	while (widget->start && XPending(widget->display) > 0) {
+		/* what the user typed or clicked meanwhile is left for mainmode():
+		 * keys typed while a directory is read are not to be lost */
+		(void)XPeekEvent(widget->display, &ev);
+		if (ev.type == KeyPress || ev.type == KeyRelease || ev.type == ButtonPress ||
+		    ev.type == ButtonRelease || ev.type == MotionNotify)
+			break;
 		(void)XNextEvent(widget->display, &ev);
 		(void)filter_event(widget, &ev);
 		if (widget->error)
@@ -5587,15 +7446,17 @@ widget_menu(
 		default:                items[i].kind = CTRLMENU_ITEM;       break;
 		}
 	}
+	/* the menus of fvwm: black, white writing, the chosen entry in the
+	 * accent on the dark blue of a chip, a flat rule of the accent around */
 	theme = (struct ctrlmenu_theme){
 		.normalbg = widget->colors[SELECT_NOT][COLOR_BG].chans,
 		.normalfg = widget->colors[SELECT_NOT][COLOR_FG].chans,
-		.selectbg = widget->colors[SELECT_YES][COLOR_BG].chans,
-		.selectfg = widget->colors[SELECT_YES][COLOR_FG].chans,
+		.selectbg = palcolors[PAL_HDRSEL],
+		.selectfg = widget->colors[SELECT_NOT][COLOR_ACCENT].chans,
 		.accent = widget->colors[SELECT_NOT][COLOR_ACCENT].chans,
 		.opacity = 0xFFFF,
 		.linewidth = widget->linewidth,
-		.padding = max(widget->iconsize / 8, widget->linewidth),
+		.padding = widget->pad,
 		.spacing = widget->linewidth,
 	};
 	menu = ctrlmenu_open(
@@ -5660,193 +7521,6 @@ done:
 	ctrlmenu_close(menu, CurrentTime);
 	ctrlmenu_free(menu);
 	free(items);
-	return status;
-}
-
-/*
- * Write in the field what is selected in the desktop, which is what the middle
- * button writes wherever writing is asked for.
- *
- * The writing of others is asked for and not that of ours: a selection of our
- * own holds the names of the selected files, which are seldom what a field is
- * being given, and could not be asked for in the first place, because the
- * answer to it would come from the very loop that here waits for it.
- */
-static void
-pasteselection(Widget *widget, CtrlPrompt *prompt, Time timestamp)
-{
-	unsigned char *text = NULL;
-	ssize_t size;
-
-	if (XGetSelectionOwner(widget->display, XA_PRIMARY) == widget->window)
-		return;
-	/* the face of the writing is asked for first, because a selection of
-	 * only one face may be one that was written in letters of another */
-	size = ctrlsel_request(
-		widget->display, timestamp, XA_PRIMARY, atoms[UTF8_STRING], &text
-	);
-	if (size <= 0) {
-		if (text != NULL)
-			XFree(text);
-		text = NULL;
-		size = ctrlsel_request(
-			widget->display, timestamp, XA_PRIMARY, XA_STRING, &text
-		);
-	}
-	if (size <= 0) {
-		if (text != NULL)
-			XFree(text);
-		return;
-	}
-	ctrlprompt_paste(prompt, (char *)text, (size_t)size);
-	XFree(text);
-}
-
-/*
- * Slide the bar of a prompt from one height to another, which is how it comes
- * down from under the top edge of the window and goes back up there: a bar that
- * pops into existence is a bar the eye has to look for, and one that comes down
- * is one the eye follows.  It takes a few frames and nothing waits on it.
- */
-static void
-promptslide(Widget *widget, CtrlPrompt *prompt, int from, int to)
-{
-	enum { FRAMES = 7, FRAMETIME = 11 };   /* in milliseconds */
-	struct timespec ts = { 0, FRAMETIME * 1000000L };
-	double t;
-	int i;
-
-	for (i = 1; i <= FRAMES; i++) {
-		t = (double)i / FRAMES;
-		t = 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);   /* ease out */
-		ctrlprompt_move(prompt, 0, from + (int)((to - from) * t));
-		XFlush(widget->display);
-		(void)nanosleep(&ts, NULL);
-	}
-	ctrlprompt_move(prompt, 0, to);
-	XFlush(widget->display);
-}
-
-int
-widget_prompt(
-	Widget      *widget,
-	const char  *label,
-	const char  *initial,
-	char       **text)
-{
-	CtrlPrompt *prompt;
-	struct ctrlprompt_theme theme;
-	XEvent ev;
-	Window promptwin;
-	int status, closed, width, height;
-
-	if (text != NULL)
-		*text = NULL;
-	closed = 0;
-	if (widget->xim == NULL) {
-		(void)XSetLocaleModifiers("");
-		widget->xim = XOpenIM(widget->display, NULL, NULL, NULL);
-	}
-	theme = (struct ctrlprompt_theme){
-		.normalbg = widget->colors[SELECT_NOT][COLOR_BG].chans,
-		.normalfg = widget->colors[SELECT_NOT][COLOR_FG].chans,
-		.selectbg = widget->colors[SELECT_YES][COLOR_BG].chans,
-		.selectfg = widget->colors[SELECT_YES][COLOR_FG].chans,
-		.accent = widget->colors[SELECT_NOT][COLOR_ACCENT].chans,
-		.opacity = 0xFFFF,
-		.linewidth = widget->linewidth,
-		.padding = max(widget->iconsize / 8, widget->linewidth),
-		.spacing = widget->iconsize / 8,
-	};
-	/*
-	 * The field is a bar across the top of the window, drawn inside of it:
-	 * it is as wide as the window is and follows it when it is resized,
-	 * moved, iconified or left on another desk, as any other part of the
-	 * window does.
-	 */
-	prompt = ctrlprompt_open(
-		widget->display,
-		widget->screen,
-		widget->visual,
-		widget->depth,
-		widget->colormap,
-		widget->format,
-		widget->fontset,
-		&theme,
-		label,
-		initial,
-		widget->winw,
-		widget->window,
-		widget->xim,
-		&widget->lock
-	);
-	if (prompt == NULL)
-		return WIDGET_CANCELED;
-	promptwin = ctrlprompt_window(prompt);
-	ctrlprompt_geometry(prompt, NULL, NULL, &width, &height);
-	ctrlprompt_move(prompt, 0, -height);
-	if (ctrlprompt_map(prompt, CurrentTime) != 0) {
-		ctrlprompt_free(prompt);
-		return WIDGET_CANCELED;
-	}
-	widget->prompt = prompt;
-	promptslide(widget, prompt, -height, 0);
-	status = CTRLPROMPT_CANCELED;
-	for (;;) {
-		switch (nextevent(widget, &ev, 0)) {
-		case CloseNotify:
-			closed = 1;
-			goto answered;
-		case KeyPress:
-		case KeyRelease:
-			/*
-			 * The keys arrive at the window that has the focus, or
-			 * at the bar when the pointer is over it; the input
-			 * method knows the window, so the bar is told they
-			 * came to the window.
-			 */
-			if (ev.xkey.window != widget->window && ev.xkey.window != promptwin)
-				break;
-			ev.xkey.window = widget->window;
-			status = ctrlprompt_handle(prompt, &ev);
-			if (status != CTRLPROMPT_PENDING)
-				goto answered;
-			break;
-		case ButtonPress:
-			if (ev.xbutton.window == widget->window) {
-				/* a click on the icons is a click away from the bar */
-				status = CTRLPROMPT_CANCELED;
-				goto answered;
-			}
-			if (ev.xbutton.window != promptwin)
-				break;
-			status = ctrlprompt_handle(prompt, &ev);
-			if (status == CTRLPROMPT_PASTE) {
-				pasteselection(widget, prompt, ev.xbutton.time);
-				status = CTRLPROMPT_PENDING;
-			}
-			if (status != CTRLPROMPT_PENDING)
-				goto answered;
-			break;
-		default:
-			break;
-		}
-	}
-answered:
-	widget->prompt = NULL;
-	if (closed)
-		status = WIDGET_CLOSED;
-	else if (status == CTRLPROMPT_ACCEPTED) {
-		if (text != NULL)
-			*text = estrdup(ctrlprompt_text(prompt));
-		status = WIDGET_ANSWERED;
-	} else {
-		status = WIDGET_CANCELED;
-	}
-	if (!closed)
-		promptslide(widget, prompt, 0, -height);
-	ctrlprompt_close(prompt, CurrentTime);
-	ctrlprompt_free(prompt);
 	return status;
 }
 
@@ -5986,42 +7660,7 @@ panelrect(Widget *widget, XRenderColor color, unsigned short alpha, int x, int y
 static int
 paneltext(Widget *widget, Picture color, int x, int y, int maxw, const char *text, Bool cutleft)
 {
-	static const char ellipsis[] = "\xE2\x80\xA6";
-	char buf[PATH_MAX + 8];
-	const char *s;
-	int len, w;
-
-	if (text == NULL || maxw <= 0)
-		return 0;
-	s = text;
-	len = (int)strlen(s);
-	w = ctrlfnt_width(widget->fontset, s, len);
-	if (w > maxw) {
-		int ew = ctrlfnt_width(widget->fontset, ellipsis, 3);
-
-		if (cutleft) {
-			while (*s != '\0' && ctrlfnt_width(widget->fontset, s, (int)strlen(s)) > maxw - ew) {
-				s++;
-				while (((unsigned char)*s & 0xC0) == 0x80)
-					s++;
-			}
-			(void)snprintf(buf, sizeof(buf), "%s%s", ellipsis, s);
-		} else {
-			while (len > 0 && ctrlfnt_width(widget->fontset, s, len) > maxw - ew) {
-				len--;
-				while (len > 0 && ((unsigned char)s[len] & 0xC0) == 0x80)
-					len--;
-			}
-			(void)snprintf(buf, sizeof(buf), "%.*s%s", len, s, ellipsis);
-		}
-		s = buf;
-		len = (int)strlen(s);
-	}
-	return ctrlfnt_draw(
-		widget->fontset, widget->progress.pict, color,
-		(XRectangle){ x, y, maxw, widget->fonth },
-		s, len
-	);
+	return drawstring(widget, widget->progress.pict, color, x, y, maxw, text, cutleft);
 }
 
 static void
@@ -6033,7 +7672,7 @@ progressgeometry(Widget *widget, int *x, int *y, int *w, int *h)
 	*w = max(*w, widget->iconsize * 3);
 	*h = 2 * pad + 4 * widget->fonth + 3 * (widget->fonth / 2) + widget->fonth / 2;
 	*x = (widget->winw - *w) / 2;
-	*y = max((widget->h - *h) / 2, 0);
+	*y = widget->top + max((widget->h - *h) / 2, 0);
 }
 
 static int

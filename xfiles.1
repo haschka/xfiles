@@ -15,6 +15,24 @@
 .Nm xfiles
 is a file manager for X11.
 .Pp
+It shares one interface with nebu, pinsel, veda and netglobe, the other
+programs of the same desktop: white writing on black,
+.Ic #66CCFF
+for what has the focus, DejaVu Sans Mono 8 at the
+.Ic Xft.dpi
+of the screen, and the keys of
+.Xr emacs 1
+with
+.Sy M-x
+for every command (see
+.Sx Keys ) .
+A bar on top shows the name of the program in a chip of the accent, the
+directory, and how many files it holds and how many are selected; its rule is
+of the accent while the window has the keyboard and white when it has not, as
+fvwm draws the border of the active window.
+The bar at the bottom is the echo area: it tells what the highlighted file is
+and what was done, and opens as the minibuffer when a line is asked for.
+.Pp
 The options
 .Fl S
 and
@@ -47,7 +65,7 @@ it shows makes
 .Nm xfiles
 open another window for it, so that the directories one works with stay where
 they were put and can be looked at and written into at the same time.
-Going up to the parent directory with BackSpace or the menu, typing a path, and the previous and next
+Going up to the parent directory with DEL or the menu, typing a path, and the previous and next
 buttons still move the window they were used in, because they leave a
 directory rather than add one.
 Where the windows end up is left to the window manager;
@@ -95,7 +113,7 @@ Otherwise, it opens at the given directory.
 .Nm xfiles
 performs its own file operations, and asks nothing of any other program to
 show a menu, to ask for a name, or to ask for a path.
-What it does on a right click, on a drop, and on a key pressed with Control is
+What it does on a right click, on a drop, and on a key is
 described under
 .Sx USAGE
 below; the menus and the lines of text it opens are drawn with the face and the
@@ -317,7 +335,9 @@ and its window zooms out of its icon and is opened over it.
 This is so for
 .Ql ..
 as well, which opens the parent directory in a window of its own;
-BackSpace and
+DEL (BackSpace),
+.Sy ^
+and
 .Ql go up
 from the menu still move the window up instead.
 .Ss Progress of long operations
@@ -403,44 +423,55 @@ them is only how many they are and how big between them; asking over nothing
 selected tells what the directory the window is looking at is.
 Nothing in the box is chosen and nothing in it is changed: Escape, or a click
 outside of it, puts it away.
-.Ss Naming prompt
-Where an operation wants a name, a field slides down across the top of the
-window, in the colours and the face of the window itself.
-The field is part of the window: it moves, is resized and goes away with it,
-and the rest of the desktop can be used while it is open.
-A click on the files of the window gives the field up, as Escape does.
-Return answers the field, Escape gives it up, and the tabulator completes what
-is written from the names that are already in the directory.
-What the field is edited with is these keys, all of them held with the control
-key so that a plain letter is only a letter:
-.Bl -tag -width "C-k" -offset indent
-.It Sy C-a
-Go to the beginning of the line.
-.It Sy C-b
-Move the cursor one letter back.
-.It Sy C-d
-Rub out the letter under the cursor.
-.It Sy C-e
-Go to the end of the line.
-.It Sy C-f
-Move the cursor one letter forward.
-.It Sy C-h
-Rub out the letter before the cursor, as Backspace does.
-.It Sy C-k
-Rub out from the cursor to the end of the line.
-.It Sy C-u
-Rub out from the cursor to the beginning of the line.
-.It Sy C-w
-Rub out the word before the cursor.
+.Ss The minibuffer
+Where an operation wants a name, a path, a program or a yes, the bottom bar of
+the window opens as the minibuffer, as it does in
+.Xr emacs 1 :
+a label in a chip says what is asked for, and the line is edited with the keys
+of emacs.
+TAB completes a file name from the directory the line names (relative to the
+directory the window is looking at, and with
+.Ql ~
+for the home directory), and lists what it could complete to above the bar;
+.Sy C-n
+and
+.Sy C-p
+choose among them.
+RET answers, and
+.Sy C-g
+or Escape gives up, as a click on the files of the window does.
+A question that is answered with y or n, such as whether files are to be
+deleted, is asked there as well.
+The question names the files, up to three of them, and when more than one
+file goes, all of them are listed above it to be read before the answer;
+.Sy C-n , C-p , C-v
+and
+.Sy M-v
+scroll a list too long for the rows above the bar.
+.Bl -tag -width "M-DEL, C-w" -offset indent
+.It Sy C-a , C-e
+Go to the beginning, or to the end, of the line.
+.It Sy C-f , C-b
+Move the caret one letter forward, or back.
+.It Sy M-f , M-b
+Move the caret one word forward, or back.
+.It Sy C-d , DEL
+Rub out the letter under the caret, or the one before it.
+.It Sy M-d , M-DEL , C-w
+Rub out the word after the caret, or the one before it.
+.It Sy C-k , C-u
+Rub out to the end, or to the beginning, of the line.
+.It Sy C-y
+Write the selection of the desktop, as the middle button on the bar does.
 .El
 .Pp
 A line of text asks for a program as well as for a name:
-.Ql open with...
-from the menu of the files asks for one, and what is written is run by the
+.Ic open-with
+asks for one, and what is written is run by the
 shell with the selected files after it, each of them quoted however it was
 named.
 A program so written opens the files this once and is not kept anywhere;
-.Ql edit
+.Ic edit-file
 and
 .Ev OPENER
 are where a program is named for every time.
@@ -457,108 +488,137 @@ Clicking the ninth mouse button goes to the next open directory.
 The sixth and seventh mouse buttons (scroll left and scroll right) are not used, since
 .Nm xfiles
 does not scroll horizontally.
-.Ss Default keys.
-The following keys (and their number keyboard counterparts) can control
-.Nm xfiles
-by, for example, scrolling the window, or highlighting or selecting files.
-.Bl -tag -width Ds
-.It Escape
-Deselect everything.
-.It Ctrl-A
+.Ss Keys
+The keys are those of
+.Xr emacs 1 ,
+as in the other programs of the same desktop, and are written the way emacs
+writes them:
+.Sy C-
+is Control,
+.Sy M-
+is Meta, which is Alt or Super,
+.Sy S-
+is Shift, and
+.Sy C-x C-f
+is Control-x followed by Control-f.
+While a prefix such as
+.Sy C-x
+or
+.Sy C-c
+waits for the rest of its key, the bottom bar says so.
+Every key runs a command, and every command can be run by its name with
+.Sy M-x ;
+.Sy F1
+shows them all in a pane on the right of the window, written from the keymap
+itself.
+A command that works on files works on the selected ones, or on the
+highlighted one when none is selected.
+.Bl -tag -width "C-x C-f, C-x d"
+.It Sy C-f , C-b , C-n , C-p , No arrows, Sy h , j , k , l
+Highlight the next item, the one before, the one below, the one above
+.Pq Ic forward-item , backward-item , next-line , previous-line .
+With Shift, the items on the way are selected as well.
+.It Sy C-a , C-e , No Home, End
+Highlight the first, or the last, item of the row.
+.It Sy M-< , M->
+Highlight the first item (the parent directory), or the last one.
+.It Sy C-v , M-v , No PageDown, PageUp
+A page down, or up; in the help pane while it is open.
+.It Sy C-l
+Scroll the highlighted item to the middle of the window.
+.It Sy C-s , C-r
+Find a file by its name as it is typed
+.Pq Ic isearch-forward , isearch-backward :
+the highlight jumps to the next name that holds what was typed, whatever its
+case;
+.Sy C-s
+or
+.Sy C-r
+again finds the next one, or the one before,
+RET stays there, and
+.Sy C-g
+goes back to where the search began.
+.It Sy RET
+Open the highlighted item.
+.It Sy SPC
+Select or unselect the highlighted item, and highlight the next.
+.It Sy C-SPC , C-@
+Set the mark: while it is set, moving selects every item from it to the
+highlight.
+.It Sy C-x h
 Select every file of the window.
-.It Ctrl-Shift-A
-Deselect everything.
-.It Ctrl-I
-Invert the selection: select the files that were not selected, and deselect the
-ones that were.
-.It Enter/Return
-Select and open highlighted file.
-.It Menu
-Pop up the context menu of the selected files,
-as the third mouse button does.
-.It Space
-Select highlighted file.
-.It PageUp
-Scroll up.
-.It PageDown
-Scroll down.
-.It Home
-Highlight and select the first file (deselecting any other file).
-If modified by Control, does not deselect previously selected files.
-If modified by Shift, does not deselect previously selected files,
-and select any file between the first file and the previously highlighted one.
-.It End
-Highlight and select the last file (deselecting any other file).
-If modified by Control, does not deselect previously selected files.
-If modified by Shift, does not deselect previously selected files,
-and select any file between the last file and the previously highlighted one.
-.It Left, Down, Up, Right or h, j, k, l
-Highlight and select the file in the given direction (deselecting any other file).
-If modified by Control, does not deselect previously selected files.
-If modified by Shift, does not deselect previously selected files,
-and select any file between the target file and the previously highlighted one.
-.It Ctrl + . (Period)
-Hide/show hidden files and directories.
-.El
-.Ss Extra keys
-The keys handled by
-.Nm xfiles
-itself, rather than by the widget that shows the files, are the following.
-.Bl -tag -width Ds
-.It Ctrl-C
-Copy the selected files to the clipboard of
-.Nm .
-.It Ctrl-V
-Copy the files of the clipboard into the current directory, giving them a name
-of their own where a name is already taken.
-.It Ctrl-X
-Cut the selected files: put them in the clipboard so that they are moved rather
-than copied, and are gone from where they were once the paste is done.
-.It Ctrl-P
-Move the files of the clipboard into the current directory.
-.It Ctrl-E
-Write the selected files in the editor named by
+.It Sy t
+Invert the selection.
+.It Sy C-g , No Escape
+Let go of a prefix, of the mark, and of the selection.
+.It Sy M-w , C-w
+Copy, or cut, the files to the clipboard of
+.Nm
+.Pq Ic kill-ring-save , kill-region .
+.It Sy C-y
+Put the files of the clipboard here: copied, or moved when they were cut,
+under a name of their own where a name is already taken
+.Pq Ic yank .
+.It Sy C-d , No Delete
+Delete the files, after a y or n in the minibuffer.
+Nothing is moved aside to a trash directory, and nothing is kept anywhere else.
+.It Sy C-x C-f , C-x d
+Ask for a path to go to
+.Pq Ic find-file .
+A name that is not a directory is opened rather than gone to.
+.It Sy ^ , DEL , ~
+Go to the parent directory, or home.
+.It Sy M-<left> , M-<right>
+Go back, or forward, in the directories this window has shown.
+.It Sy g , C-c g , F5
+Read the directory again
+.Pq Ic revert-buffer .
+.It Sy \&. , C-c h
+Show, or hide, the files whose names begin with a dot.
+.It Sy C-c r , F2
+Give the file another name.
+.It Sy C-c n
+Ask for a name, and make an empty file of it.
+.It Sy C-c d , +
+Ask for a name, and make a directory of it, with the directories it needs.
+.It Sy C-c c , C-c l
+Duplicate the files, or make links to them.
+.It Sy C-c o , !
+Open the files with a program written in the minibuffer.
+.It Sy C-c e
+Write the files in the editor named by
 .Ev VISUAL
 or
-.Ev EDITOR ,
-which is run by the shell with the files after it.
-The editor is the one that the environment names and not one that is guessed;
-when no editor is named, nothing is run and the menu of the files says so by
-drawing
-.Ql edit
-greyed out.
-.It Ctrl-N
-Ask for a name, and make a directory of it, making the directories it needs.
-.It Ctrl-F
-Ask for a name, and make an empty file of it.
-.It Ctrl-G or Ctrl-L
-Ask for a path to go to, in a line of text written at the top of the window.
-The Tab key completes a path as a shell completes it, a leading
-.Ql ~
-stands for the home directory, and a relative path is understood from the
-directory the window is looking at.
-A name that is not a directory is opened rather than gone to.
-.It F2 or Ctrl-F2
-Ask for a new name for the selected file.
-.It Ctrl-T
+.Ev EDITOR .
+.It Sy C-c w
+Open the directories in windows of their own.
+.It Sy C-c t
 Run the program named by
 .Ev TERMINAL
 in the directory the window is looking at.
-.It F5 or Ctrl-R
-Read the current directory again, for a file that another program made or
-removed is not seen until it is asked for.
-.It BackSpace
-Go to the parent directory.
-.It Ctrl-Delete
-Delete the selected files.
-Because this cannot be undone, the files are named first and asked about, and
-the answer taken by default is the one that keeps them.
-Nothing is moved aside to a trash directory, and nothing is kept anywhere else.
+.It Sy C-c i
+Tell what the files are.
+.It Sy Menu , S-F10
+Pop up the context menu, as the third mouse button does.
+.It Sy C-x C-= , C-x C-- , C-x C-0
+Draw everything bigger, smaller, or at the size the screen asks for.
+.It Sy C-x C-c , C-x k
+Close the window.
+.It Sy F1 , C-h b , C-h ?
+Show, or hide, the help pane.
+.It Sy C-h k , C-h f
+Say what a key does, or what a command does.
+.It Sy M-x
+Run any command by its name, with completion.
+.It Ic make-thumbnails , clear-thumbnails
+Draw the pictures of the directory again, or delete them; by M-x only.
 .El
 .Pp
-While a menu is open, it has the keyboard; while a line of text is open, the
-keys typed into its window go to it.
-Either way, Escape gives up, Return answers, and the keys that would have been
+While a menu is open, it has the keyboard; while the minibuffer is open, the
+keys typed into the window go to it.
+Either way, Escape (or
+.Sy C-g )
+gives up, RET answers, and the keys that would have been
 typed elsewhere are delivered to it rather than to the files behind it.
 .Sh ICONS
 .Nm xfiles
@@ -767,9 +827,17 @@ resource:
 .Nm xfiles
 sizes the whole interface from a single number: the width, in pixels, that
 icons are drawn at.
-The width of a column, the size of the font, the size of the scroller, the
-length of a name and the thickness of a line are all fractions of it, so the
-interface keeps the same proportions whatever the screen is.
+The width of a column, the size of the scroller and the length of a name are
+all fractions of it, so the interface keeps the same proportions whatever the
+screen is; the font is given in points and drawn at the same density, the bars
+are a line of it high, and a line is drawn one pixel wide for every 96 dots
+per inch.
+.Sy C-x C-=
+and
+.Sy C-x C--
+draw everything a fifth bigger, or smaller, and
+.Sy C-x C-0
+as the screen asks for again.
 .Pp
 The size of an icon is found out as follows, in order of precedence.
 .Bl -tag -width Ds
@@ -853,17 +921,25 @@ is not set, the file is looked for in
 .Pa ~/.config/xfiles/Xresources .
 .Bl -tag -width Ds
 .It Ic activeBackground
-Background color for selected entries.
+Color of the selection: a faint box of it around a selected entry, and an
+outline of it.
+The default is
+.Ic #66CCFF .
 .It Ic activeForeground
 Text color for selected entries.
 .It Ic accentColor
-Color of the marks that tell which entry is highlighted:
-the underline of its name and the rule above the status bar.
+Color of what has the focus: the name of the highlighted entry and its
+underline, the chip and the rule of the top bar while the window has the
+keyboard, the labels and the caret of the minibuffer, and the keys in the help
+pane.
+The default is
+.Ic #66CCFF ,
+the color fvwm draws the border of the active window in.
 .It Ic scienceColor
 Color of the icons of science: sequences, molecules, quantum chemistry,
 measurements and notebooks.
-The default is a neon amber,
-.Ic #FFAA33 .
+The default is
+.Ic #FFFF66 .
 .It Ic alertColor
 Color of the icons of the entries that deserve a second look,
 such as symbolic links that lead nowhere, core dumps, secrets, signatures and
@@ -909,10 +985,11 @@ Prefix a value with
 .Qq Ic "xft:"
 to have it mean the same thing on every machine.
 When this resource is not set at all,
-.Qq Ic "xft:DejaVu Sans"
-is asked for, a face that carries the glyphs and the joining tables of most of
-the scripts a file name is ever written in;
-where it is not installed, the font configuration of the machine substitutes a
+.Qq Ic "xft:DejaVu Sans Mono,DejaVu Sans,Noto Sans CJK JP"
+is asked for: the face of the terminals and of emacs on the same desktop, and
+after it faces that carry the glyphs and the joining tables of the scripts it
+lacks;
+where none is installed, the font configuration of the machine substitutes a
 face of its own.
 The names under the icons are written in this same face, at the size of
 .Ic labelSize .
@@ -922,7 +999,7 @@ Hebrew script comes out joined up and read from right to left;
 a face that has neither the glyphs of a script nor the tables that say how its
 letters join shows such a name as a row of boxes.
 .It Ic faceSize
-The size, in points, of the font.
+The size, in points, of the font; 8 by default.
 Because a point is a physical unit and not a pixel,
 the font is bigger on a denser screen;
 see
@@ -963,11 +1040,9 @@ See
 .Sx SCALING
 below.
 .It Ic labelSize
-The size, in points, of the font that the names under the icons are written in.
-A name is a caption rather than a headline, so it is written smaller than the
-rest of the interface, which is drawn at the size of
-.Ic faceSize ;
-the face it is written in is the one of
+The size, in points, of the font that the names under the icons are written in;
+8 by default, the size fvwm writes the names of its icons in.
+The face it is written in is the one of
 .Ic faceName .
 This only affects Xft fonts.
 .It Ic mediaColor
@@ -983,7 +1058,7 @@ every directory keeps the window it was given, so that the directories one
 works with stay where they were put, and
 .Nm xfiles
 opens another window of itself for the directory it was told to open.
-Going up to the parent directory with BackSpace or the menu, typing a path and the back and forward
+Going up to the parent directory with DEL or the menu, typing a path and the back and forward
 buttons still move this window, because they leave the directory behind
 rather than add one.
 A window that
@@ -1008,16 +1083,15 @@ This is the default; set it to
 or
 .Ic 0
 to have it close as well once the drop is done.
-.It Ic statusBarEnable, enableStatusBar
-Whether a status bar listing information about the highlighted file should be displayed.
-The status bar can be enabled
-(if this resource is set to
-.Ic true )
-or disabled
-(if set to
-.Ic false ) .
-Either option can be used (they are synonyms).
 .El
+.Pp
+The bars at the top and the bottom of the window are always drawn: the bottom
+one is where the minibuffer opens.
+The resources
+.Ic statusBarEnable
+and
+.Ic enableStatusBar
+of older versions are no longer read.
 .Sh PROPERTIES
 .Nm xfiles
 sets the following properties on its window:
@@ -1026,7 +1100,7 @@ sets the following properties on its window:
 Contains the current working directory.
 .It Ic "_CONTROL_STATUS"
 Contains information about the current highlighted file
-(the same information displayed on the status bar, if enabled).
+(the same information displayed in the bottom bar).
 .El
 .Pp
 .Nm xfiles
@@ -1088,7 +1162,7 @@ Defaults to
 .It Ev "VISUAL, EDITOR"
 Program to write the selected files with, from the menu of the files or with
 the key
-.Ic Ctrl-E .
+.Sy C-c e .
 .Ev VISUAL
 is read first and
 .Ev EDITOR

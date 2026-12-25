@@ -123,7 +123,7 @@ dimcolor(const XRenderColor *fg, const XRenderColor *bg)
 }
 
 /* How wide the entries of a menu are, which is the width of the longest of
- * them: an entry with a hint is the writing of it, a space, and the hint. */
+ * them: an entry with a hint is the writing of it, a gap, and the hint. */
 static int
 entrieswidth(
 	CtrlFontSet                 *fontset,
@@ -131,8 +131,16 @@ entrieswidth(
 	const struct ctrlmenu_entry *entries,
 	int                          nentries)
 {
-	int i, width, entrywidth;
+	int i, width, entrywidth, gap;
 
+	/*
+	 * A gap the eye sees between an entry and its hint: two characters at
+	 * the least, so that "open in new window" and "C-c w" read as two
+	 * things and not as one line.
+	 */
+	gap = theme->spacing + 2 * theme->padding;
+	if (ctrlfnt_width(fontset, "  ", 2) > gap)
+		gap = ctrlfnt_width(fontset, "  ", 2);
 	width = 0;
 	for (i = 0; i < nentries; i++) {
 		if (entries[i].kind == CTRLMENU_SEPARATOR)
@@ -141,7 +149,7 @@ entrieswidth(
 			fontset, entries[i].text, (int)strlen(entries[i].text)
 		);
 		if (entries[i].hint != NULL) {
-			entrywidth += theme->spacing;
+			entrywidth += gap;
 			entrywidth += ctrlfnt_width(
 				fontset, entries[i].hint, (int)strlen(entries[i].hint)
 			);
@@ -170,11 +178,16 @@ drawentry(CtrlMenu *menu, int index)
 
 	top = entrytop(&menu->theme, menu->rowheight, index);
 	if (entry->kind == CTRLMENU_SEPARATOR) {
+		/* a hairline in the grey of the grid (#1c1c1c), not the accent */
+		static const XRenderColor grid = {
+			.red = 0x1C1C, .green = 0x1C1C, .blue = 0x1C1C, .alpha = 0xFFFF
+		};
+
 		XRenderFillRectangle(
 			menu->display,
 			PictOpSrc,
 			menu->pict,
-			&menu->theme.accent,
+			&grid,
 			menu->textx,
 			top + menu->rowheight / 2,
 			menu->width - 2 * menu->textx,

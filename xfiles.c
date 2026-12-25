@@ -878,6 +878,11 @@ enum {
 	DROP_NONE,          /* the person looked at the menu and changed their mind */
 };
 
+static int keycommand(struct FM *fm, const char *name, int nitems);
+
+/* the key of a command, written at the right of its entry in a menu */
+#define K(command) widget_keyof(fm->widget, (command))
+
 /* The menu of the selected files. */
 enum {
 	ENTRY_OPEN,
@@ -1053,43 +1058,57 @@ report(struct FM *fm, Errs *errs)
 	return answer == WIDGET_CLOSED ? RETURN_FAILURE : RETURN_SUCCESS;
 }
 
+#define QUESTIONLEN 60          /* bytes of a y-or-n question written out */
+
 /*
  * Whether a batch of files is really to be lost.
  *
- * There is no place these files come back from, so their names are shown and an
- * answer asked for.  The entry that leaves everything as it was is the entry
- * that is found first, for a person who answers without reading means to keep
- * the files.
+ * There is no place these files come back from, so the question is asked in
+ * the minibuffer and answered with y or n; anything but y keeps them.
  */
 static int
 confirmtolose(struct FM *fm, int nitems)
 {
-	struct WidgetEntry entries[MAX_REPORT + 4];
-	char question[64];
-	int i, n, index, answer;
+	char question[PATH_MAX * 3 + 64];
+	const char **names;
+	int i, n = 0, answer;
 
-	n = 0;
-	for (i = 0; i < nitems && n < MAX_REPORT; i++) {
-		if (!isownfile(&fm->entries[fm->selitems[i]]))
-			continue;
-		entries[n++] = (struct WidgetEntry){
-			fm->entries[fm->selitems[i]].name, NULL, WIDGET_DISABLED
-		};
+	/*
+	 * The question names what goes: up to three names in the line itself,
+	 * and every one of them in the list above it, for the eye to run down
+	 * before the y.
+	 */
+	names = ecalloc((size_t)max(nitems, 1), sizeof(*names));
+	for (i = 0; i < nitems; i++)
+		if (isownfile(&fm->entries[fm->selitems[i]]))
+			names[n++] = fm->entries[fm->selitems[i]].name;
+	/*
+	 * As many names as keep the line short enough for a bar (QUESTIONLEN
+	 * bytes), the rest counted: "delete a, b and 5 more"; when not even
+	 * the first fits, the count alone.
+	 */
+	question[0] = '\0';
+	for (i = min(n, 3); i > 0 && (question[0] == '\0' || strlen(question) > QUESTIONLEN); i--) {
+		if (i == n && n == 1)
+			(void)snprintf(question, sizeof(question), "delete %s for good?", names[0]);
+		else if (i == n && n == 2)
+			(void)snprintf(question, sizeof(question), "delete %s and %s for good?", names[0], names[1]);
+		else if (i == n)
+			(void)snprintf(question, sizeof(question), "delete %s, %s and %s for good?",
+			               names[0], names[1], names[2]);
+		else if (i == 1)
+			(void)snprintf(question, sizeof(question), "delete %s and %d more for good?",
+			               names[0], n - 1);
+		else
+			(void)snprintf(question, sizeof(question), "delete %s, %s%s%s and %d more for good?",
+			               names[0], names[1], i > 2 ? ", " : "", i > 2 ? names[2] : "", n - i);
 	}
-	if (nmanageable(fm, nitems) > n)
-		entries[n++] = (struct WidgetEntry){ "...", NULL, WIDGET_DISABLED };
-	(void)snprintf(
-		question, sizeof(question),
-		"Delete %d %s for good?",
-		nmanageable(fm, nitems),
-		nmanageable(fm, nitems) == 1 ? "file" : "files"
-	);
-	entries[n] = (struct WidgetEntry){ "keep them", NULL, WIDGET_ENTRY };
-	entries[n + 1] = (struct WidgetEntry){ "delete them", NULL, WIDGET_ENTRY };
-	answer = widget_menu(fm->widget, entries, n + 2, n, &index);
-	if (answer != WIDGET_ANSWERED)
-		return answer;
-	return index == n + 1 ? WIDGET_ANSWERED : WIDGET_CANCELED;
+	if (n > 1 && strlen(question) > QUESTIONLEN)
+		(void)snprintf(question, sizeof(question), "delete %d files for good?", n);
+	answer = n > 1 ? widget_yesnolist(fm->widget, question, names, n) :
+	                 widget_yesno(fm->widget, question);
+	free(names);
+	return answer;
 }
 
 /*
@@ -1472,6 +1491,9 @@ pastehere(struct FM *fm, int move)
 		free(name);
 		free(target);
 	}
+	if (!errs_failed(&errs) && !ops_canceled())
+		widget_message(fm->widget, WIDGET_OK, "%s %d %s here", move ? "moved" : "copied",
+		               fm->nclipboard, fm->nclipboard == 1 ? "file" : "files");
 	if (move && !ops_canceled())
 		clipboardclear(fm);
 	fm->reread = true;
@@ -1498,11 +1520,13 @@ renameselected(struct FM *fm, int nitems)
 	char *from, *initial, *name, *to;
 	int answer;
 
-	if (nitems != 1)
+	if (nitems != 1) {
+		widget_message(fm->widget, WIDGET_INFO, "rename one file at a time");
 		return RETURN_SUCCESS;
+	}
 	from = fm->entries[fm->selitems[0]].fullname;
 	initial = ops_basename(from);
-	answer = widget_prompt(fm->widget, "name it", initial, &name);
+	answer = widget_prompt(fm->widget, "rename", initial, &name);
 	free(initial);
 	if (answer != WIDGET_ANSWERED)
 		return answer == WIDGET_CLOSED ? RETURN_FAILURE : RETURN_SUCCESS;
@@ -1623,6 +1647,9 @@ deleteselected(struct FM *fm, int nitems)
 		(void)ops_delete(fm->entries[fm->selitems[i]].fullname, &errs);
 	}
 	fm->reread = true;
+	if (!errs_failed(&errs) && !ops_canceled())
+		widget_message(fm->widget, WIDGET_OK, "deleted %d %s", nmanageable(fm, nitems),
+		               nmanageable(fm, nitems) == 1 ? "file" : "files");
 	if (jobend(&job) == RETURN_FAILURE) {
 		errs_free(&errs);
 		return RETURN_FAILURE;
@@ -1646,7 +1673,7 @@ newsomething(struct FM *fm, int directory)
 
 	answer = widget_prompt(
 		fm->widget,
-		directory ? "new folder" : "new file",
+		directory ? "new directory" : "new file",
 		NULL,
 		&name
 	);
@@ -2039,7 +2066,7 @@ addressbar(struct FM *fm)
 	path = writtenpath(fm, text);
 	free(text);
 	if (stat(path, &sb) == -1) {
-		warn("%s", path);
+		widget_message(fm->widget, WIDGET_FAIL, "%s: %s", path, strerror(errno));
 		free(path);
 	} else if (S_ISDIR(sb.st_mode)) {
 		free(fm->destination);
@@ -2252,6 +2279,11 @@ clearthumbnails(struct FM *fm)
 	return RETURN_SUCCESS;
 }
 
+static int keycommand(struct FM *fm, const char *name, int nitems);
+
+/* the key of a command, written at the right of its entry in a menu */
+#define K(command) widget_keyof(fm->widget, (command))
+
 /* The menu of the selected files. */
 static int
 filemenu(struct FM *fm, int nitems)
@@ -2259,38 +2291,38 @@ filemenu(struct FM *fm, int nitems)
 	struct WidgetEntry entries[ENTRY_LAST];
 	int answer, index;
 
-	entries[ENTRY_OPEN] = (struct WidgetEntry){ "open", "Enter", WIDGET_ENTRY };
+	entries[ENTRY_OPEN] = (struct WidgetEntry){ "open", "RET", WIDGET_ENTRY };
 	/* what a file is opened in is known by the kind of file it is; what it is
 	 * written in is known by the person who writes it, so the editor is named by
 	 * them and asked for only when it was named */
 	entries[ENTRY_EDIT] = (struct WidgetEntry){
-		"edit", "^E", (fm->editor != NULL) ? WIDGET_ENTRY : WIDGET_DISABLED
+		"edit", K("edit-file"), (fm->editor != NULL) ? WIDGET_ENTRY : WIDGET_DISABLED
 	};
 	entries[ENTRY_OPENWITH] = (struct WidgetEntry){
-		"open with...", NULL, WIDGET_ENTRY
+		"open with...", K("open-with"), WIDGET_ENTRY
 	};
 	entries[ENTRY_NEWWINDOW] = (struct WidgetEntry){
-		"open in new window", NULL, WIDGET_ENTRY
+		"open in new window", K("open-in-new-window"), WIDGET_ENTRY
 	};
 	entries[ENTRY_NEWBAR] = (struct WidgetEntry){ NULL, NULL, WIDGET_SEPARATOR };
 	/* something new is made in the directory around the selection, which is
 	 * why this is offered here too: the folder the files live in is the one
 	 * the user is looking at */
-	entries[ENTRY_NEWFOLDER] = (struct WidgetEntry){ "new folder", "^N", WIDGET_ENTRY };
-	entries[ENTRY_NEWFILE] = (struct WidgetEntry){ "new file", "^F", WIDGET_ENTRY };
+	entries[ENTRY_NEWFOLDER] = (struct WidgetEntry){ "new directory", K("new-directory"), WIDGET_ENTRY };
+	entries[ENTRY_NEWFILE] = (struct WidgetEntry){ "new file", K("new-file"), WIDGET_ENTRY };
 	entries[ENTRY_FILEBAR] = (struct WidgetEntry){ NULL, NULL, WIDGET_SEPARATOR };
 	entries[ENTRY_RENAME] = (struct WidgetEntry){
-		"rename", "^F2", (nitems == 1) ? WIDGET_ENTRY : WIDGET_DISABLED
+		"rename", K("rename-file"), (nitems == 1) ? WIDGET_ENTRY : WIDGET_DISABLED
 	};
-	entries[ENTRY_DUPLICATE] = (struct WidgetEntry){ "duplicate", NULL, WIDGET_ENTRY };
-	entries[ENTRY_LINK] = (struct WidgetEntry){ "make link", NULL, WIDGET_ENTRY };
+	entries[ENTRY_DUPLICATE] = (struct WidgetEntry){ "duplicate", K("duplicate-files"), WIDGET_ENTRY };
+	entries[ENTRY_LINK] = (struct WidgetEntry){ "make link", K("link-files"), WIDGET_ENTRY };
 	entries[ENTRY_CLIPBAR] = (struct WidgetEntry){ NULL, NULL, WIDGET_SEPARATOR };
-	entries[ENTRY_COPY] = (struct WidgetEntry){ "copy", "^C", WIDGET_ENTRY };
-	entries[ENTRY_CUT] = (struct WidgetEntry){ "cut", "^X", WIDGET_ENTRY };
+	entries[ENTRY_COPY] = (struct WidgetEntry){ "copy", K("kill-ring-save"), WIDGET_ENTRY };
+	entries[ENTRY_CUT] = (struct WidgetEntry){ "cut", K("kill-region"), WIDGET_ENTRY };
 	entries[ENTRY_DELBAR] = (struct WidgetEntry){ NULL, NULL, WIDGET_SEPARATOR };
-	entries[ENTRY_DELETE] = (struct WidgetEntry){ "delete", "^Del", WIDGET_ENTRY };
+	entries[ENTRY_DELETE] = (struct WidgetEntry){ "delete", K("delete-files"), WIDGET_ENTRY };
 	entries[ENTRY_PROPBAR] = (struct WidgetEntry){ NULL, NULL, WIDGET_SEPARATOR };
-	entries[ENTRY_PROPERTIES] = (struct WidgetEntry){ "properties", NULL, WIDGET_ENTRY };
+	entries[ENTRY_PROPERTIES] = (struct WidgetEntry){ "properties", K("file-properties"), WIDGET_ENTRY };
 
 	answer = widget_menu(fm->widget, entries, ENTRY_LAST, ENTRY_OPEN, &index);
 	if (answer != WIDGET_ANSWERED)
@@ -2306,8 +2338,8 @@ filemenu(struct FM *fm, int nitems)
 	case ENTRY_RENAME:     return renameselected(fm, nitems);
 	case ENTRY_DUPLICATE:  return duplicateselected(fm, nitems);
 	case ENTRY_LINK:       return linkselected(fm, nitems);
-	case ENTRY_COPY:       return clipboardset(fm, nitems, false);
-	case ENTRY_CUT:        return clipboardset(fm, nitems, true);
+	case ENTRY_COPY:       return keycommand(fm, "kill-ring-save", nitems);
+	case ENTRY_CUT:        return keycommand(fm, "kill-region", nitems);
 	case ENTRY_DELETE:     return deleteselected(fm, nitems);
 	case ENTRY_PROPERTIES: return propertiesbox(fm, nitems);
 	default:               return RETURN_SUCCESS;
@@ -2321,27 +2353,27 @@ dirmenu(struct FM *fm)
 	struct WidgetEntry entries[DIR_LAST];
 	int answer, index;
 
-	entries[DIR_NEWFOLDER] = (struct WidgetEntry){ "new folder", "^N", WIDGET_ENTRY };
-	entries[DIR_NEWFILE] = (struct WidgetEntry){ "new file", NULL, WIDGET_ENTRY };
+	entries[DIR_NEWFOLDER] = (struct WidgetEntry){ "new directory", K("new-directory"), WIDGET_ENTRY };
+	entries[DIR_NEWFILE] = (struct WidgetEntry){ "new file", K("new-file"), WIDGET_ENTRY };
 	entries[DIR_CLIPBAR] = (struct WidgetEntry){ NULL, NULL, WIDGET_SEPARATOR };
 	entries[DIR_PASTE] = (struct WidgetEntry){
-		"paste here", "^V", (fm->nclipboard > 0) ? WIDGET_ENTRY : WIDGET_DISABLED
+		fm->clipboardcut ? "move here" : "paste here", K("yank"), (fm->nclipboard > 0) ? WIDGET_ENTRY : WIDGET_DISABLED
 	};
 	entries[DIR_PASTEMOVE] = (struct WidgetEntry){
-		"move here", "^P", (fm->nclipboard > 0) ? WIDGET_ENTRY : WIDGET_DISABLED
+		fm->clipboardcut ? "paste here" : "move here", NULL, (fm->nclipboard > 0) ? WIDGET_ENTRY : WIDGET_DISABLED
 	};
-	entries[DIR_SELECTALL] = (struct WidgetEntry){ "select all", "^A", WIDGET_ENTRY };
+	entries[DIR_SELECTALL] = (struct WidgetEntry){ "select all", "C-x h", WIDGET_ENTRY };
 	entries[DIR_GOBAR] = (struct WidgetEntry){ NULL, NULL, WIDGET_SEPARATOR };
-	entries[DIR_UP] = (struct WidgetEntry){ "go up", "^BackSpace", WIDGET_ENTRY };
-	entries[DIR_HOME] = (struct WidgetEntry){ "go home", NULL, WIDGET_ENTRY };
+	entries[DIR_UP] = (struct WidgetEntry){ "go up", K("up-directory"), WIDGET_ENTRY };
+	entries[DIR_HOME] = (struct WidgetEntry){ "go home", K("home-directory"), WIDGET_ENTRY };
 	entries[DIR_TERMBAR] = (struct WidgetEntry){ NULL, NULL, WIDGET_SEPARATOR };
-	entries[DIR_TERMINAL] = (struct WidgetEntry){ "open terminal", "^T", WIDGET_ENTRY };
-	entries[DIR_NEWWINDOW] = (struct WidgetEntry){ "open in new window", NULL, WIDGET_ENTRY };
+	entries[DIR_TERMINAL] = (struct WidgetEntry){ "open terminal", K("open-terminal"), WIDGET_ENTRY };
+	entries[DIR_NEWWINDOW] = (struct WidgetEntry){ "open in new window", K("open-in-new-window"), WIDGET_ENTRY };
 	entries[DIR_VIEWBAR] = (struct WidgetEntry){ NULL, NULL, WIDGET_SEPARATOR };
 	entries[DIR_HIDE] = (struct WidgetEntry){
-		hide ? "show hidden files" : "hide hidden files", "^.", WIDGET_ENTRY
+		hide ? "show hidden files" : "hide hidden files", K("toggle-hidden"), WIDGET_ENTRY
 	};
-	entries[DIR_REFRESH] = (struct WidgetEntry){ "refresh", "^R", WIDGET_ENTRY };
+	entries[DIR_REFRESH] = (struct WidgetEntry){ "refresh", K("revert-buffer"), WIDGET_ENTRY };
 	entries[DIR_THUMBBAR] = (struct WidgetEntry){ NULL, NULL, WIDGET_SEPARATOR };
 	entries[DIR_THUMBS] = (struct WidgetEntry){
 		"make thumbnails", NULL,
@@ -2352,7 +2384,7 @@ dirmenu(struct FM *fm)
 		(fm->thumbnaildir != NULL) ? WIDGET_ENTRY : WIDGET_DISABLED
 	};
 	entries[DIR_PROPBAR] = (struct WidgetEntry){ NULL, NULL, WIDGET_SEPARATOR };
-	entries[DIR_PROPERTIES] = (struct WidgetEntry){ "properties", NULL, WIDGET_ENTRY };
+	entries[DIR_PROPERTIES] = (struct WidgetEntry){ "properties", K("file-properties"), WIDGET_ENTRY };
 
 	answer = widget_menu(fm->widget, entries, DIR_LAST, DIR_NEWFOLDER, &index);
 	if (answer != WIDGET_ANSWERED)
@@ -2364,9 +2396,9 @@ dirmenu(struct FM *fm)
 	case DIR_NEWFILE:
 		return newsomething(fm, false);
 	case DIR_PASTE:
-		return pastehere(fm, false);
+		return pastehere(fm, fm->clipboardcut);
 	case DIR_PASTEMOVE:
-		return pastehere(fm, true);
+		return pastehere(fm, !fm->clipboardcut);
 	case DIR_SELECTALL:
 		widget_selectall(fm->widget);
 		return RETURN_SUCCESS;
@@ -2419,55 +2451,146 @@ contextmenu(struct FM *fm, int nitems)
 }
 
 /*
- * What a control key is for.
+ * The commands of the program, and their keys.
  *
- * The keys are told to us by the names of the symbols they are, since a program
- * that is given a key press is not told what the keyboard it came from looks
- * like: a control character is written "^c", and both cases of a letter mean the
- * same thing, because Shift is a modifier like Control is.
+ * The keys are emacs's, as in the other programs of the desktop (see the help
+ * pane, F1): the widget moves, selects and searches by itself, and hands the
+ * commands below back to us by their names, with the files they are to work on.
+ * The keys of the trade of a file manager are under C-c, as the keys of a mode
+ * are in emacs; the single letters are dired's.
  */
-static int
-keycommand(struct FM *fm, const char *text, int nitems)
+static const struct WidgetCommand commands[] = {
+	{ "find-file",          "go to a directory, or open a file, written in the minibuffer" },
+	{ "up-directory",       "go to the parent directory" },
+	{ "home-directory",     "go to the home directory" },
+	{ "revert-buffer",      "read the directory again" },
+	{ "toggle-hidden",      "show or hide the files whose names begin with a dot" },
+	{ "kill-region",        "cut: the files are moved where they are yanked" },
+	{ "kill-ring-save",     "copy: the files are copied where they are yanked" },
+	{ "yank",               "put the files that were cut or copied here" },
+	{ "delete-files",       "delete the files, after a y or n" },
+	{ "rename-file",        "give the file another name" },
+	{ "new-file",           "make an empty file" },
+	{ "new-directory",      "make a directory" },
+	{ "duplicate-files",    "copy the files here, under names of their own" },
+	{ "link-files",         "make a link to each of the files" },
+	{ "open-in-new-window", "open the directories in windows of their own" },
+	{ "open-with",          "open the files with a program written in the minibuffer" },
+	{ "edit-file",          "open the files in the editor" },
+	{ "open-terminal",      "open a terminal in this directory" },
+	{ "file-properties",    "what the files are: size, owner, permissions, times" },
+	{ "make-thumbnails",    "draw the pictures of the whole directory again" },
+	{ "clear-thumbnails",   "delete the pictures of this directory" },
+};
+
+static const struct WidgetKey commandkeys[] = {
+	{ "C-x C-f", "find-file" },     { "C-x d", "find-file" },
+	{ "^", "up-directory" },        { "DEL", "up-directory" },
+	{ "~", "home-directory" },
+	{ "g", "revert-buffer" },       { "C-c g", "revert-buffer" },   { "<f5>", "revert-buffer" },
+	{ ".", "toggle-hidden" },       { "C-c h", "toggle-hidden" },
+	{ "C-w", "kill-region" },
+	{ "M-w", "kill-ring-save" },
+	{ "C-y", "yank" },
+	{ "C-d", "delete-files" },      { "<delete>", "delete-files" },
+	{ "C-c r", "rename-file" },     { "<f2>", "rename-file" },
+	{ "C-c n", "new-file" },
+	{ "C-c d", "new-directory" },   { "+", "new-directory" },
+	{ "C-c c", "duplicate-files" },
+	{ "C-c l", "link-files" },
+	{ "C-c w", "open-in-new-window" },
+	{ "C-c o", "open-with" },       { "!", "open-with" },
+	{ "C-c e", "edit-file" },
+	{ "C-c t", "open-terminal" },
+	{ "C-c i", "file-properties" },
+};
+
+static void
+clipboardtold(struct FM *fm, int cut)
 {
-	if (!strcmp(text, "^period") || !strcmp(text, "^h") || !strcmp(text, "^H")) {
-		hide = !hide;
-		fm->reread = true;
+	if (fm->nclipboard == 0)
+		widget_message(fm->widget, WIDGET_INFO, "no file to %s", cut ? "cut" : "copy");
+	else
+		widget_message(fm->widget, WIDGET_NOTICE, "%s %d %s - C-y puts %s here",
+		               cut ? "cut" : "copied", fm->nclipboard,
+		               fm->nclipboard == 1 ? "file" : "files",
+		               fm->nclipboard == 1 ? "it" : "them");
+}
+
+/* What a command of the program does, by its name. */
+static int
+keycommand(struct FM *fm, const char *name, int nitems)
+{
+	int retval;
+
+	if (!strcmp(name, "find-file"))
+		return addressbar(fm);
+	if (!strcmp(name, "up-directory") || !strcmp(name, "home-directory")) {
+		if (name[0] == 'h' && fm->home == NULL)
+			return RETURN_SUCCESS;
+		free(fm->destination);
+		fm->destination = estrdup(name[0] == 'u' ? ".." : fm->home);
 		return RETURN_SUCCESS;
 	}
-	if (!strcmp(text, "^c") || !strcmp(text, "^C"))
-		return clipboardset(fm, nitems, false);
-	if (!strcmp(text, "^x") || !strcmp(text, "^X"))
-		return clipboardset(fm, nitems, true);
-	if (!strcmp(text, "^v") || !strcmp(text, "^V"))
-		return pastehere(fm, false);
-	if (!strcmp(text, "^p") || !strcmp(text, "^P"))
-		return pastehere(fm, true);
-	if (!strcmp(text, "^n") || !strcmp(text, "^N"))
-		return newsomething(fm, true);
-	if (!strcmp(text, "^e") || !strcmp(text, "^E"))
-		return editselected(fm, nitems);
-	if (!strcmp(text, "^f") || !strcmp(text, "^F"))
-		return newsomething(fm, false);
-	if (!strcmp(text, "^l") || !strcmp(text, "^L") ||
-	    !strcmp(text, "^g") || !strcmp(text, "^G"))
-		return addressbar(fm);
-	if (!strcmp(text, "^F2"))
+	if (!strcmp(name, "revert-buffer")) {
+		fm->reread = true;
+		widget_message(fm->widget, WIDGET_INFO, "read again");
+		return RETURN_SUCCESS;
+	}
+	if (!strcmp(name, "toggle-hidden")) {
+		hide = !hide;
+		fm->reread = true;
+		widget_message(fm->widget, WIDGET_INFO, hide ? "hidden files hidden" : "hidden files shown");
+		return RETURN_SUCCESS;
+	}
+	if (!strcmp(name, "kill-region") || !strcmp(name, "kill-ring-save")) {
+		int cut = strcmp(name, "kill-region") == 0;
+
+		retval = clipboardset(fm, nitems, cut);
+		clipboardtold(fm, cut);
+		return retval;
+	}
+	if (!strcmp(name, "yank")) {
+		if (fm->nclipboard == 0) {
+			widget_message(fm->widget, WIDGET_INFO, "nothing to yank - M-w copies, C-w cuts");
+			return RETURN_SUCCESS;
+		}
+		return pastehere(fm, fm->clipboardcut);
+	}
+	if (!strcmp(name, "delete-files"))
+		return deleteselected(fm, nitems);
+	if (!strcmp(name, "rename-file"))
 		return renameselected(fm, nitems);
-	if (!strcmp(text, "^t") || !strcmp(text, "^T")) {
+	if (!strcmp(name, "new-file"))
+		return newsomething(fm, false);
+	if (!strcmp(name, "new-directory"))
+		return newsomething(fm, true);
+	if (!strcmp(name, "duplicate-files"))
+		return duplicateselected(fm, nitems);
+	if (!strcmp(name, "link-files"))
+		return linkselected(fm, nitems);
+	if (!strcmp(name, "open-in-new-window")) {
+		if (nitems == 0)
+			windowopen(fm, fm->cwd->path);
+		return openinnewwindow(fm, nitems);
+	}
+	if (!strcmp(name, "open-with"))
+		return openwith(fm, nitems);
+	if (!strcmp(name, "edit-file")) {
+		if (fm->editor == NULL)
+			widget_message(fm->widget, WIDGET_FAIL, "no editor: set the Editor resource or $VISUAL");
+		return editselected(fm, nitems);
+	}
+	if (!strcmp(name, "open-terminal")) {
 		openterminal(fm);
 		return RETURN_SUCCESS;
 	}
-	if (!strcmp(text, "^r") || !strcmp(text, "^R") || !strcmp(text, "^F5")) {
-		fm->reread = true;
-		return RETURN_SUCCESS;
-	}
-	if (!strcmp(text, "^BackSpace")) {
-		free(fm->destination);
-		fm->destination = estrdup("..");
-		return RETURN_SUCCESS;
-	}
-	if (!strcmp(text, "^Delete"))
-		return deleteselected(fm, nitems);
+	if (!strcmp(name, "file-properties"))
+		return propertiesbox(fm, nitems);
+	if (!strcmp(name, "make-thumbnails"))
+		return makethumbnails(fm);
+	if (!strcmp(name, "clear-thumbnails"))
+		return clearthumbnails(fm);
 	return RETURN_SUCCESS;
 }
 
@@ -3118,6 +3241,7 @@ main(int argc, char *argv[])
 		exit(EXIT_FAILURE);
 	fm.widgetfd = widget_fd(fm.widget);
 	widget_springhandler(fm.widget, springopen, &fm);
+	widget_commands(fm.widget, commands, LEN(commands), commandkeys, LEN(commandkeys));
 	if (springloaded)
 		widget_springload(fm.widget, springparent, sx, sy, sw, sh);
 	else if (sw > 0 && sh > 0)

@@ -107,11 +107,11 @@ file once, and $VISUAL or $EDITOR answers for every file that is text.
 
 § Write control/prompt.c
 
-Done: ./control/prompt.c is the text field XFiles asks a question in,
-and ./examples/ is no longer where the answer was written.  It writes
-the names it is given with the face and the colours of the window it
-belongs to, edits UTF-8 rather than bytes, takes the machine's input
-method, and completes a path on Tab as a shell does.
+Done, and replaced: a line is now asked for in the minibuffer, the bottom
+bar of the window itself (see "keys, the minibuffer and the bars" in
+widget.c), with the keys of emacs, completion of paths listed above it,
+and the input method of the machine, as nebu, pinsel, veda and netglobe
+ask for theirs.  control/prompt.c, the popup field, is gone.
 
 
 § Write control/menu.c and control/piemenu.c

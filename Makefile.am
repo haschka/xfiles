@@ -11,8 +11,7 @@ xfiles_SOURCES = \
 	control/dragndrop.c control/dragndrop.h \
 	control/selection.c control/selection.h \
 	control/font.c control/font.h \
-	control/menu.c control/menu.h \
-	control/prompt.c control/prompt.h
+	control/menu.c control/menu.h
 
 nodist_xfiles_SOURCES = $(SVGDATA)
 

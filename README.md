@@ -40,19 +40,64 @@ this fork: <https://github.com/haschka/xfiles>
   (for example, dmenu can be used as an address bar).
 - Context menu at right click, drawn by itself in the colors and the face of
   the window it belongs to.
-- Line of text for a path to go to, a name to give, a name to rename to, drawn
-  by itself as a bar inside the window, with the Tab key completing a path as a
-  shell does.
-- Ctrl+A selects every file, Ctrl+Shift+A none, and Ctrl+I inverts the selection.
+- The keys of emacs, M-x for every command by name, C-s to find a file by its
+  name as it is typed, and a help pane (F1) written from the keymap.
+- A minibuffer in the bottom bar for a path to go to, a name to give, a name to
+  rename to, or a y or n, with TAB completing a path and the completions listed
+  above it.
 - A progress panel for long copies, moves and deletes: a glowing bar, how much
   of how much, how fast, how long still, and the file at hand; Escape cancels,
   and what was half-copied is taken away again.
-- File operations of its own: copy, move, link, rename, new folder, new file,
-  and delete — the last one asked for twice, and nothing kept anywhere.
+- File operations of its own: copy, move, link, rename, new directory, new
+  file, and delete — the last one asked for with a y or n, and nothing kept
+  anywhere.
 - Clipboard of its own, so that a copy made in one window is pasted in another.
 - Thumbnails drawn by itself, of the pictures, drawings, documents, and films
   it knows how to read, kept in a cache of its own.
 - Appearance (like colors and font) customizable by X resources.
+
+### One interface with nebu, pinsel, veda and netglobe
+
+XFiles looks and types like the other programs of the same desktop: white
+writing on black, `#66ccff` for what has the focus, DejaVu Sans Mono 8 at the
+`Xft.dpi` of the screen, every length a fraction of a line, and the keys of
+emacs (Meta is Alt or Super).  A bar on top carries the name of the program
+in a chip of the accent, the directory, and how many files there are and how
+many are selected; its rule is of the accent while the window has the
+keyboard and white when it has not, as fvwm draws its borders and emacs its
+mode line.  The bottom bar is the echo area: it says what the highlighted file
+is and what was done, and opens as the minibuffer whenever a line is asked for.
+
+| key | what it does |
+|---|---|
+| `C-f` `C-b` `C-n` `C-p`, arrows (`hjkl` too) | move the highlight; Shift selects on the way |
+| `C-a` `C-e`, `<home>` `<end>` | first / last item of the row |
+| `M-<` `M->` | first / last item |
+| `C-v` `M-v`, `<next>` `<prior>` | a page down / up |
+| `C-s` `C-r` | find a file by its name as it is typed |
+| `RET` | open |
+| `SPC` | select or unselect, and go on |
+| `C-SPC` | set the mark: moving selects from it |
+| `C-x h`, `t` | select every file, invert the selection |
+| `C-g`, `ESC` | let go of a prefix, the mark, the selection |
+| `M-w` `C-w` `C-y` | copy, cut, and put the files here |
+| `C-d`, `<delete>` | delete (y or n) |
+| `C-x C-f`, `C-x d` | go to a directory (or open a file) |
+| `^`, `DEL`, `~` | the parent directory, home |
+| `M-<left>` `M-<right>` | back, forward |
+| `g`, `<f5>` | read the directory again |
+| `.` | show or hide the hidden files |
+| `C-c r`, `<f2>` | rename |
+| `C-c n`, `C-c d` (`+`) | new file, new directory |
+| `C-c c`, `C-c l` | duplicate, link |
+| `C-c o` (`!`), `C-c e`, `C-c w` | open with, edit, open in a new window |
+| `C-c t`, `C-c i` | terminal here, properties |
+| `<menu>`, `S-<f10>` | the context menu |
+| `C-x C-=` `C-x C--` `C-x C-0` | bigger, smaller, as the screen says |
+| `C-x C-c`, `C-x k` | close the window |
+| `<f1>`, `C-h b` | the help pane |
+| `C-h k`, `C-h f` | what a key, what a command does |
+| `M-x` | any command by its name |
 
 ### Spring-loaded folders
 
@@ -132,9 +177,10 @@ keys, with the wheel, or with the first letter of an entry, and is answered by
 Return or by a click; Escape gives up, which is also what clicking outside of
 it does.
 
-**Address bar.**
-Ctrl+L (or Ctrl+G) writes a line of text at the top of the window for a path to
-go to.  The Tab key completes it the way a shell completes a path, a leading
+**Going to a directory.**
+`C-x C-f` (or `C-x d`) asks for a path in the minibuffer, the bottom bar of the
+window.  TAB completes it the way emacs completes a file name, listing what it
+could complete to above the bar, `C-n` and `C-p` choose among them, a leading
 `~` stands for the home directory, and the name of a file is taken as well as
 the name of a directory: a program named in the line is opened, not gone to.
 
@@ -143,13 +189,15 @@ Copy, move, link, rename, new folder, new file, and delete are done by XFiles,
 without a script and without a shell, for nothing is delegated.  The clipboard
 is kept by the program, so a copy made in one window is pasted in another, and
 a file that is put where a name of it is already taken is given a name of its
-own rather than covering the name that was there.  Deleting is the one
-operation that cannot be undone, so it is asked for first, and the answer taken
-by default is the one that keeps the files; nothing is moved aside to a trash
-directory and nothing is kept anywhere else.
+own rather than covering the name that was there.  `M-w` copies the selected
+files (or the highlighted one), `C-w` cuts them, and `C-y` puts them in the
+directory a window is looking at.  Deleting is the one operation that cannot be
+undone, so it is asked for first with a y or n in the minibuffer, and anything
+but y keeps the files; nothing is moved aside to a trash directory and nothing
+is kept anywhere else.
 
 **Terminal.**
-Ctrl+T runs the program named by `$TERMINAL` in the directory the window is
+`C-c t` runs the program named by `$TERMINAL` in the directory the window is
 looking at, for the commands over the files one is looking at are typed more
 often than any file manager gets around to offering.
 
@@ -169,7 +217,7 @@ colour of its own, by the name the icon has, rather than the colour of the
 family it belongs to:
 
 ```
-XFiles.iconColors: archive=#FFAA00,music_dir=#66FFFF
+XFiles.iconColors: archive=#FFFF66,music_dir=#66FFFF
 ```
 
 **Resolution.**
@@ -189,9 +237,11 @@ which is what `xrdb -merge` does.
 **Fonts.**
 XFiles takes the face it writes with from the `XFiles.faceName` X resource, and
 the size of it, in points, from `XFiles.faceSize`; with neither set it asks for
-`xft:DejaVu Sans`, a face carrying the glyphs and the shaping tables of most of
-the scripts a file name is ever written in, and where that face is not
-installed fontconfig substitutes the machine's own default face.
+`xft:DejaVu Sans Mono,DejaVu Sans,Noto Sans CJK JP` at 8 points, the face of
+the terminals and of emacs on the same desktop, followed by the faces that
+carry the glyphs and the shaping tables of the scripts the first one lacks,
+and where none is installed fontconfig substitutes the machine's own default
+face.
 Prefix the name with `xft:` to have the same face on every machine: without a
 prefix an X11 core font is looked for first, and a machine that still carries
 the old bitmap aliases answers with a Courier of its own however its fontconfig
@@ -200,11 +250,11 @@ Names are separated with commas into a fontset, so that the writing a face has
 no glyphs for is taken from the next one:
 
 ```
-XFiles.faceName: xft:DejaVu Sans,Noto Sans CJK JP
+XFiles.faceName: xft:DejaVu Sans Mono,DejaVu Sans,Noto Sans CJK JP
 ```
 
-The names under the icons are written in the same face but in a size of their
-own, for a caption is not written as big as a headline:
+The names under the icons are written in the same face, in a size of their
+own, which is 8 points as well, the size fvwm writes the names of its icons in:
 
 ```
 XFiles.labelSize: 8

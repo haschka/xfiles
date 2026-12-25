@@ -26,12 +26,12 @@ XFiles.dpi:                     220
 ! a Courier of its own, however the rest of its desktop is configured.  A
 ! comma-separated list is one fontset: the faces after the first are asked for
 ! the writing that the faces before them have no glyphs for.
-XFiles.faceName:                xft:DejaVu Sans,Noto Sans CJK JP
+XFiles.faceName:                xft:DejaVu Sans Mono,DejaVu Sans,Noto Sans CJK JP
 XFiles.faceSize:                8
 
-! The size, in points, of the font the names under the icons are written in: a
-! caption is not written as big as a headline.
-XFiles.labelSize:               6
+! The size, in points, of the font the names under the icons are written in:
+! 8, as fvwm writes the names of its icons.
+XFiles.labelSize:               8
 
 ! One window for every directory: opening a folder shows it in a window of its
 ! own, so that the directories you work with stay where you put them.  Going up
@@ -46,25 +46,27 @@ XFiles.labelSize:               6
 !XFiles.springDelay:            750
 !XFiles.springKeepOpen:         true
 
-! Fluorescent colors on black, which is what xfiles draws with by default: the
-! writing is the light of the screen, and every family of icons glows with a
-! color of its own.
+! Fluorescent colors on black, which is what xfiles draws with by default, as
+! nebu, pinsel, veda and netglobe do: the writing is the light of the screen,
+! #66CCFF marks what has the focus (the color fvwm draws the active border in),
+! and every family of icons glows with a color of its own, out of the palette
+! of the terminals.
 XFiles.background:              #000000
 XFiles.foreground:              #FFFFFF
 XFiles.activeBackground:        #66CCFF
 XFiles.activeForeground:        #FFFFFF
-XFiles.accentColor:             #FFFF66
+XFiles.accentColor:             #66CCFF
 XFiles.iconColor:               #66FFFF
 XFiles.dirColor:                #66CCFF
 XFiles.execColor:               #66FF66
 XFiles.mediaColor:              #CC66FF
 XFiles.alertColor:              #FF6666
-XFiles.scienceColor:            #FFAA33
+XFiles.scienceColor:            #FFFF66
 
 ! A color of its own for a single icon, by the name the icon has (see the ICONS
 ! section of xfiles(1)); an icon that is not named here keeps the color of the
 ! family it belongs to, which is one of the six above.
-!XFiles.iconColors:             archive=#FFAA00,key=#FF66AA,music_dir=#66FFFF
+!XFiles.iconColors:             archive=#FFFF66,key=#CC66FF,music_dir=#66FFFF
 
 ! Plan 9 Acme colors
 !XFiles.background:             #FFFFAA
